@@ -1,8 +1,4 @@
-﻿# NADF-GUIDE
-# Propósito: Excluye secretos, dependencias, outputs generados y estado local del control de versiones.
-# Configuración: Añadir patrones de estado local; mantener visibles templates y archivos .env.example.
-# NADF
-.git/
+# Estado local y artefactos generados
 node_modules/
 dist/
 build/
@@ -13,31 +9,20 @@ __pycache__/
 *.py[cod]
 *.log
 .DS_Store
-Thumbs.db
-
-# Secrets / local env
-.env
-.env.*
-.env.nadf
-!.env.example
-!**/.env.example
-
-# Local IDE / OS
 .idea/
 .vscode/
-*.swp
-
-# Packaging
-*.tgz
-*.zip
-!.github/**
-
-# Prototype local state
-prototypes/**/node_modules/
-prototypes/**/dist/
-prototypes/**/.env
-
-# Generated NADF execution evidence
-.nadf/projects/*/output/**
-!.nadf/projects/*/output/README.md
-examples/*/last-run.json
+.env
+.env.*
+!.env.example
+!**/.env.example
+*.local.yml
+*.local.json
+data/
+state/
+runs/
+worktrees/
+*.sqlite
+*.sqlite3
+*.db
+*.pem
+*.key

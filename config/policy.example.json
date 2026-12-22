@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "mode": "example_not_loaded",
+  "execution": {
+    "defaultAgents": 1,
+    "maxConcurrentAgents": 2,
+    "maxRetries": 2,
+    "requireExplicitBudget": true,
+    "requireExplicitTimeout": true,
+    "blockWhenBudgetUnknown": true,
+    "allowAutomaticMerge": false,
+    "allowAutomaticDeployment": false
+  },
+  "routing": {
+    "deterministicFirst": true,
+    "parallelOnlyIndependent": true,
+    "ambiguous": "blocked"
+  },
+  "security": {
+    "denyByDefault": true,
+    "requireProjectAuthorization": true,
+    "credentials": "external_secret_manager",
+    "allowArbitraryShell": false
+  },
+  "telemetry": {
+    "recordUsageSource": true,
+    "recordActualVsEstimated": true,
+    "redactSecrets": true
+  }
+}

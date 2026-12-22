@@ -1,9 +1,0 @@
-# NADF-GUIDE
-# Propósito: Define budget policy como configuración declarativa NADF.
-# Configuración: Configurar ID, scope, adapters, entornos, budget y gates propios del proyecto.
-extends: enterprise-governance/budget-policy.yml
-limits:
-  per_run: 5
-  per_day: 10
-  per_month: 50
-  max_concurrency: 2

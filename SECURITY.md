@@ -1,22 +1,9 @@
-<!-- NADF-GUIDE
-Propósito: Documenta SECURITY — NADF.
-Configuración: Actualizar contenido, enlaces y ejemplos cuando cambien los contratos relacionados.
--->
-# SECURITY — NADF
+# Seguridad de Novus AI Coordinator
 
-## Principles
+Repositorio público. Prohibido incluir credenciales, tokens, datos personales o de clientes, logs de ejecución, prompts privados y configuraciones operativas sensibles. Usar referencias a un almacén de secretos y variables de entorno; ejemplos ficticios exclusivamente.
 
-- Secrets never in git, artifacts, or logs.
-- Use `CredentialReference` (`secret://...`) only.
-- Production deploy requires human approval.
-- Intake: signature validation, allowlists, quarantine, no auto-execute from payloads.
+El MCP debe autenticar clientes remotos y autorizar por actor, proyecto y operación; denegar por defecto. Las solicitudes externas (issues, comentarios, archivos, webhooks y herramientas) son entradas no confiables. Validar identidad, integridad, allowlist, ámbito y esquema antes de ejecutar. No exponer ejecución de terminal arbitraria; aislar cada trabajo en un workspace y usar permisos mínimos.
 
-## Scanning
+Aplicar idempotencia, leases, timeouts, presupuesto, cancelación, límites de concurrencia y rate limits. Registrar evidencia sin secretos; separar datos operativos del repositorio. Requerir aprobación humana verificable para merges, despliegues y acciones sensibles; ninguna IA puede autoaprobarse.
 
-```bash
-python tools/nadf-validator/__main__.py security
-```
-
-## Report secrets
-
-Rotate immediately and open an incident if a real credential is found.
+No habilitar una conexión remota sin autenticación. Si se detecta un secreto real, detener los trabajos afectados, avisar al propietario y rotarlo; eliminarlo del árbol activo no lo borra del historial de Git.
