@@ -15,7 +15,9 @@ export function buildProbes(cfg, workers, env) {
     check(identifier(project) && Object.hasOwn(cfg.projects, project));
     const p = cfg.projects[project];
     check(!workers.has(project) && p.approvers.length === 0);
-    check(!cfg.clients.some((c) => c.grants[project]?.includes("submit_job")));
+    const read = new Set(["list_projects", "list_jobs", "list_tasks", "get_job", "get_job_evidence", "get_usage"]);
+    for (const c of cfg.clients)
+      check((c.grants[project] ?? []).every((op) => read.has(op)));
     check(object(profile) && Object.keys(profile).length === 2);
     const { hash, binding } = profile;
     for (const v of [hash, binding])

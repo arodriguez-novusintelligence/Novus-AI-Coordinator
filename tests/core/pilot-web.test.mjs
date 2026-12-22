@@ -320,3 +320,14 @@ test("la sonda valida ambas huellas sin admitir sondeos, resultados ni permisos"
   assert.throws(() => make({...config, clients:[{auth:{type:"oauth"}, grants:{web:["submit_job"]}}]}));
   assert.throws(() => probeRequest({...local, allowChanges:true}));
 });
+
+test("una credencial de cancelación también bloquea el diagnóstico", () => {
+  const config = {
+    ...cfg,
+    projects: {web: {...policy, approvers: []}},
+    clients: [{auth: {type:"oauth"}, grants: {web:["cancel_job"]}}],
+  };
+  assert.throws(() => buildProbes(config, new Map(), {
+    NAC_PROBES: JSON.stringify({web: {hash: profile.hash, binding: profile.bindings.pilot}}),
+  }));
+});
