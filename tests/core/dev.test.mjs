@@ -117,3 +117,13 @@ test("doble de worker, cola SQLite y entrega única", async (t) => {
     "completed",
   );
 });
+test("el panel espera la configuración OAuth antes de aceptar clics", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (name) =>
+    readFileSync(new URL("../../dashboard/" + name, import.meta.url), "utf8");
+  assert.match(read("index.html"), /<button disabled id="login">/);
+  const script = read("panel.js");
+  assert.ok(
+    script.indexOf("disabled = false") > script.indexOf("onclick = async"),
+  );
+});

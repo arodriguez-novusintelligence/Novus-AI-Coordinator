@@ -155,3 +155,4 @@ if (query.has("code") || query.has("error")) {
     fail();
   }
 }
+$("login").disabled = false;
