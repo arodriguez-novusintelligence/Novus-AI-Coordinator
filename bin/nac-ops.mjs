@@ -29,6 +29,7 @@ const host = new URL(cfg.http.publicUrl).host;
 const hash = process.env.NAC_WORKER_HASH;
 check(/^[a-f0-9]{64}$/.test(hash));
 const allowStatus = limiter();
+const allowControl = limiter(60);
 const pin = process.env.NAC_TOUCH_PUBLIC;
 const actorId = process.env.NAC_TOUCH_ACTOR;
 const bindings = JSON.parse(process.env.NAC_TOUCH_BINDINGS ?? "{}");
@@ -55,6 +56,7 @@ const server = createServer(async (req, res) => {
       return send(403);
     if (req.url === "/ops/control") {
       if (!enabled) return send(404);
+      if (!allowControl({ id: "control" })) return send(429);
       if (
         req.headers.authorization !== undefined ||
         req.headers.cookie !== undefined ||

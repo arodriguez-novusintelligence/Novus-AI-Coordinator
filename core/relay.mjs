@@ -83,7 +83,7 @@ export class Relay {
           ? snapshot
           : null;
     }
-    if (this.#busy) return null;
+    if (this.#busy || this.#current) return null;
     this.#busy = true;
     const batch = core.tick();
     batch

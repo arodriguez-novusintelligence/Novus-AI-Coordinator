@@ -75,7 +75,7 @@ async function run(offer) {
       client,
       bindings: { [project]: { [task_id]: b } },
     });
-    const remaining = Math.min(deadline - Date.now() - 5000, task.timeoutMs);
+    const remaining = Math.min(deadline - Date.now() - 65000, task.timeoutMs);
     check(remaining > 60000 && approval.expires > Date.now());
     mkdirSync(join(folder, "used", job_id), { mode: 0o700 });
     const revoke = new AbortController();

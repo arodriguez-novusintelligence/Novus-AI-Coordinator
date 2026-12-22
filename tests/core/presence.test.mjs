@@ -13,7 +13,7 @@ const pair = key();
 const pin = pair.publicKey
   .export({ type: "spki", format: "der" })
   .toString("base64");
-const task = { revision: "abc" };
+const task = { revision: "a".repeat(40) };
 const policy = { tasks: { review: task }, approvers: ["operator"] };
 const bindings = { review: digest("local") };
 const data = {
@@ -23,6 +23,7 @@ const data = {
   job_id: randomUUID(),
   task_id: "review",
   policy: digest(task),
+  revision: task.revision,
   binding: bindings.review,
   at: Date.now(),
 };
@@ -67,6 +68,7 @@ test("el servidor reconstruye el mensaje, rechaza credenciales opacas y liga la 
         get: () => ({
           task_id: "review",
           policy: digest(task),
+          revision: task.revision,
           status: "running",
         }),
       }),
@@ -100,4 +102,62 @@ test("las solicitudes anónimas no agotan los contadores de usuarios", () => {
   assert.ok(!allow({ id: "a" }, 1));
   assert.ok(allow({ id: "b" }, 1));
   assert.ok(allow({ id: "a" }, 60000));
+});
+test("reproducir la firma después de revocar no reactiva el trabajo", async (t) => {
+  const { Coordinator } = await import("../../core/index.mjs");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "nac-replay-")),
+    dbPath = join(dir, "jobs.db");
+  const review = {
+    ...task,
+    kind: "review",
+    workspace: "local",
+    risk: "elevated",
+    paths: ["test"],
+    dependencies: [],
+    timeoutMs: 180000,
+    retries: 0,
+  };
+  const projectPolicy = {
+    ...policy,
+    tasks: { review },
+    maxCalls: 1,
+    maxPending: 1,
+    windowMs: 60000,
+  };
+  const core = new Coordinator({ dbPath, projects: { test: projectPolicy } });
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  t.after(() => {
+    db.close();
+    core.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const user = { id: "sender", grants: { test: ["submit_job", "get_job"] } };
+  const { job_id } = core.request(user, "submit_job", {
+    project: "test",
+    task_id: "review",
+    idempotency_key: "one",
+  });
+  const cfg = {
+    core,
+    db,
+    policy: projectPolicy,
+    project: "test",
+    host: data.host,
+    pin,
+    actorId: "operator",
+    bindings,
+  };
+  const approval = signed({ ...data, job_id, policy: digest(review) });
+  assert.equal(control({ ...cfg, data: approval }).status, "queued");
+  const revoke = signed({ ...approval, operation: "revoke_job" });
+  assert.equal(control({ ...cfg, data: revoke }).status, "cancelled");
+  assert.throws(() => control({ ...cfg, data: approval }));
+  assert.equal(
+    core.request(user, "get_job", { project: "test", job_id }).status,
+    "cancelled",
+  );
 });

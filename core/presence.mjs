@@ -10,12 +10,15 @@ export function message({
   policy,
   binding,
   at,
+  revision,
   evidence = "",
 }) {
   check(
     ["approve_job", "revoke_job", "attest_review"].includes(operation) &&
       hex.test(policy) &&
-      hex.test(binding),
+      hex.test(binding) &&
+      typeof revision === "string" &&
+      /^[a-f0-9]{40}$/.test(revision),
   );
   check(operation === "attest_review" ? hex.test(evidence) : evidence === "");
   return JSON.stringify([
@@ -28,6 +31,7 @@ export function message({
     policy,
     binding,
     at,
+    revision,
     evidence,
   ]);
 }
@@ -93,6 +97,7 @@ export function control({
     job_id,
     task_id: job.task_id,
     policy: job.policy,
+    revision: task.revision,
     binding: bindings[job.task_id],
     at,
     signature,
@@ -103,7 +108,11 @@ export function control({
     check(job.status === "running");
     return relay.attest(job_id, evidence);
   }
-  check(job.status !== "cancelled");
+  check(
+    operation === "approve_job"
+      ? job.status === "pending_approval"
+      : ["queued", "claimed", "running"].includes(job.status),
+  );
   const actor = {
     id: actorId,
     human: true,

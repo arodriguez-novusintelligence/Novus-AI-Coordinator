@@ -40,11 +40,12 @@ if args.count == 2 && args[1] == "enroll" {
 let data = FileHandle.standardInput.readDataToEndOfFile()
 guard args.count == 2, args[1] == "sign", data.count <= 2048,
       let fields = try? JSONSerialization.jsonObject(with: data) as? [Any],
-      fields.count == 10, fields[0] as? String == "NAC-v1",
+      fields.count == 11, fields[0] as? String == "NAC-v1",
       let op = fields[3] as? String, ["approve_job","revoke_job","attest_review"].contains(op),
       let job = fields[4] as? String, let task = fields[5] as? String,
-      let project = fields[2] as? String, let evidence = fields[9] as? String else { fail() }
-context.localizedReason = "\(op) · \(project) · \(task) · \(job) · \(evidence.prefix(12))"
+      let project = fields[2] as? String, let binding = fields[7] as? String,
+      let revision = fields[9] as? String, let evidence = fields[10] as? String else { fail() }
+context.localizedReason = "\(op) · \(project) · \(task) · Git \(revision.prefix(10)) · plantilla \(binding.prefix(12)) · \(evidence.prefix(12)) · \(job)"
 let query: [CFString: Any] = [
     kSecClass: kSecClassKey, kSecAttrApplicationTag: tag,
     kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
