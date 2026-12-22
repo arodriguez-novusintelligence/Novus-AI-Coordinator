@@ -13,7 +13,12 @@ export const REASONS = Object.freeze([
   "ENVIRONMENT_NOT_ALLOWED",
   "ENVIRONMENT_NOT_GRANTED",
   "TASK_NOT_GRANTED",
+  "CONFIGURE_NOT_GRANTED",
 ]);
+
+// Operaciones concedibles que no son herramientas: matizan a otra herramienta.
+// configure_project permite completar el perfil desde plan_project.
+export const GRANTABLE_EXTRA = Object.freeze(["configure_project"]);
 
 const deny = (reason) => Object.freeze({ allowed: false, reason });
 const plain = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -24,7 +29,8 @@ export const RISK_OF = Object.freeze(Object.fromEntries(Object.entries(TOOLS_V2)
 
 /**
  * grant = { projects: { [project]: { operations: string[], environments?: string[], tasks?: string[] } } }
- * request = { operation, project?, environment?, task_id? }
+ * request = { operation, project?, environment?, task_id?, configures? }
+ * configures = true cuando plan_project incluye profile: exige también configure_project.
  * Devuelve { allowed, reason }.
  */
 export function authorize(grant, request) {
@@ -52,6 +58,9 @@ export function authorize(grant, request) {
     if (!ENVIRONMENTS.includes(env) || !tool.environments.includes(env)) return deny("ENVIRONMENT_NOT_ALLOWED");
     if (!Array.isArray(g.environments) || !g.environments.includes(env)) return deny("ENVIRONMENT_NOT_GRANTED");
   } else if (request.environment !== undefined) return deny("INVALID_REQUEST");
+
+  if (op === "plan_project" && request.configures === true && !g.operations.includes("configure_project"))
+    return deny("CONFIGURE_NOT_GRANTED");
 
   if (op === "submit_job") {
     const t = request.task_id;

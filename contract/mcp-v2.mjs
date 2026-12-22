@@ -14,8 +14,21 @@ export const ERROR_CODES = Object.freeze([
   "LIMIT_EXCEEDED",
   "INVALID_STATE",
   "APPROVAL_REQUIRED",
+  // Códigos del núcleo de ciclo de vida (core/lifecycle.mjs, #146): se conservan tal cual.
+  "GIT_UNAVAILABLE",
+  "REPOSITORY_UNVERIFIED",
+  "BUDGET_EXCEEDED",
+  "STALE_PLAN",
+  "IDEMPOTENCY_MISMATCH",
   "INTERNAL",
 ]);
+
+// Estados del ciclo de vida tal como los devuelve el núcleo. Ninguno equivale a aprobado:
+// aprobar, ejecutar y aprovisionar quedan fuera de las operaciones de planificación.
+export const LIFECYCLE_STATES = Object.freeze(["dry_run", "logical", "registered", "needs_input", "pending_review"]);
+// Resultado del sondeo anónimo de GitHub. Un 404 puede ocultar un repositorio privado:
+// "unconfirmed" no afirma que el repositorio no exista.
+export const REMOTE_STATES = Object.freeze(["exists", "unconfirmed", "absent"]);
 
 export const RISK_CLASSES = Object.freeze(["read", "plan", "execute", "provision", "release"]);
 // v2 solo admite DEV. PROD queda fuera del contrato hasta una versión posterior.
@@ -96,13 +109,26 @@ export const plan = z
     if (problem) ctx.addIssue({ code: "custom", path: ["tasks"], message: problem });
   });
 
+const state = z.enum(LIFECYCLE_STATES);
+const remote = z.enum(REMOTE_STATES);
 const projectSummary = z.strictObject({
   project,
-  status: z.enum(["registered", "planned", "active", "blocked", "archived"]),
+  state,
   repository: repository.nullable(),
   environments: z.array(environment),
-  plan_version: z.number().int().min(1).nullable(),
+  // El núcleo empieza en 0 (sin plan) y suma 1 por versión guardada.
+  plan_version: z.number().int().min(0),
+  execution_authorized: z.literal(false),
 });
+// Completar datos del perfil que aún son null; exige además configure_project (ver authorization.mjs).
+const profilePatch = z
+  .strictObject({
+    stack: z.array(z.string().regex(/^[a-z0-9][a-z0-9.+-]{0,39}$/)).min(1).max(10).optional(),
+    account_ref: id.optional(),
+    region: id.optional(),
+    budget_usd_micros: z.number().int().nonnegative().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, "profile vacío");
 const jobSummary = z.strictObject({ job_id, status: z.string().min(1).max(40) });
 const listOf = (item) => z.strictObject({ items: z.array(item), next_cursor: cursor.nullable() });
 const changeSummary = z.strictObject({
@@ -133,17 +159,34 @@ export const TOOLS_V2 = Object.freeze({
       dry_run: z.boolean().default(true).describe("Por defecto solo valida nombre, propietario y colisiones"),
       idempotency_key,
     },
-    output: z.strictObject({ project, dry_run: z.boolean(), repository_exists: z.boolean(), status: z.enum(["validated", "registered"]) }),
+    // Crear es una reserva lógica: nunca crea el repositorio ni equivale a registered.
+    output: z.strictObject({
+      project,
+      dry_run: z.boolean(),
+      remote: remote.exclude(["exists"]),
+      state: z.enum(["dry_run", "logical"]),
+      repository_created: z.literal(false),
+    }),
   }),
   register_project: tool({
     since: "2.0.0", risk: "plan", write: true, environments: [], approval: "never",
     input: { project, repository, idempotency_key },
-    output: projectSummary,
+    // Registrar exige que el sondeo confirme el repositorio (si no: REPOSITORY_UNVERIFIED).
+    output: projectSummary.extend({ state: z.literal("registered"), remote: z.literal("exists") }),
   }),
   plan_project: tool({
     since: "2.0.0", risk: "plan", write: true, environments: [], approval: "never",
-    input: { project, base_plan_version: z.number().int().min(1).nullable(), plan, idempotency_key },
-    output: z.strictObject({ project, plan_version: z.number().int().min(1), status: z.enum(["draft", "approved"]) }),
+    // base_plan_version null = primer plan; el adaptador lo traduce a expected_version 0 del núcleo.
+    input: { project, base_plan_version: z.number().int().min(1).nullable(), plan, profile: profilePatch.optional(), idempotency_key },
+    // needs_input conserva las preguntas abiertas; planificar nunca devuelve approved.
+    output: z.strictObject({
+      project,
+      plan_version: z.number().int().min(1),
+      state: z.enum(["needs_input", "pending_review"]),
+      questions: z.array(z.string().min(1).max(512)).max(64),
+      hash: z.string().regex(/^[a-f0-9]{64}$/),
+      execution_authorized: z.literal(false),
+    }),
   }),
   create_task: tool({
     since: "2.0.0", risk: "plan", write: true, environments: [], approval: "never",

@@ -74,3 +74,13 @@ test("determinista", () => {
   const r = { operation: "submit_job", project: "web", task_id: "web-15-d08" };
   assert.deepEqual(authorize(grant, r), authorize(structuredClone(grant), { ...r }));
 });
+
+test("completar el perfil desde plan_project exige configure_project", () => {
+  no(authorize(grant, { operation: "plan_project", project: "inv", configures: true }), "CONFIGURE_NOT_GRANTED");
+  ok(authorize(grant, { operation: "plan_project", project: "inv" }));
+  const conPerfil = { projects: { inv: { operations: ["plan_project", "configure_project"] } } };
+  ok(authorize(conPerfil, { operation: "plan_project", project: "inv", configures: true }));
+  // configure_project no es una herramienta: no se anuncia ni se autoriza sola.
+  assert.deepEqual(visibleTools(conPerfil), ["plan_project"]);
+  no(authorize(conPerfil, { operation: "configure_project", project: "inv" }), "UNKNOWN_OPERATION");
+});

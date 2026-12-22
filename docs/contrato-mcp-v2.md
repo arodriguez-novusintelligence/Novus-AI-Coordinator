@@ -29,7 +29,10 @@ Nunca se exponen: approve_job, revoke_job, resolve_job.
 - Paginación: `cursor` opaco y `limit` entre 1 y 100. La respuesta incluye `next_cursor`.
 - Plan: `tasks[]` con `task_id`, `kind` (review o change), `risk` y `depends_on`. Debe ser un DAG sin ciclos, sin duplicados y sin dependencias inexistentes.
 - Coste: `{ amount, currency: "USD", basis }`. `amount` puede ser `null`. Con `basis: "unknown"` es obligatorio que sea `null`.
-- Errores estables: FORBIDDEN, INVALID_INPUT, CONFLICT, NOT_FOUND, LIMIT_EXCEEDED, INVALID_STATE, APPROVAL_REQUIRED, INTERNAL.
+- Errores estables: FORBIDDEN, INVALID_INPUT, CONFLICT, NOT_FOUND, LIMIT_EXCEEDED, INVALID_STATE, APPROVAL_REQUIRED, INTERNAL, y los del núcleo de ciclo de vida (#146): GIT_UNAVAILABLE, REPOSITORY_UNVERIFIED, BUDGET_EXCEEDED, STALE_PLAN, IDEMPOTENCY_MISMATCH.
+- Estados del proyecto, los mismos del núcleo: `dry_run`, `logical`, `registered`, `needs_input` y `pending_review`. Ninguno significa aprobado, y todas las respuestas llevan `execution_authorized: false`.
+- Sondeo de GitHub (`remote`): `exists`, `unconfirmed` o `absent`. Un 404 anónimo puede ocultar un repositorio privado, así que `create_project` nunca afirma que el repositorio exista o no con un booleano. Una reserva `logical` no equivale a `registered`, y `register_project` solo responde `registered` con `remote: exists`.
+- `plan_project` conserva las preguntas abiertas (`needs_input`). `base_plan_version: null` se traduce a `expected_version: 0` del núcleo. Completar el perfil (`profile`) exige además el permiso `configure_project`.
 
 ## Permisos
 

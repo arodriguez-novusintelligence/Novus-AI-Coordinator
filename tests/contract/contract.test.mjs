@@ -24,7 +24,10 @@ test("versión y catálogo completos", () => {
   assert.equal(CONTRACT_V2, "2.0.0");
   for (const n of ROADMAP) assert.ok(TOOLS_V2[n], n);
   for (const n of NEVER_EXPOSED) assert.equal(TOOLS_V2[n], undefined);
-  assert.deepEqual(ERROR_CODES, ["FORBIDDEN", "INVALID_INPUT", "CONFLICT", "NOT_FOUND", "LIMIT_EXCEEDED", "INVALID_STATE", "APPROVAL_REQUIRED", "INTERNAL"]);
+  assert.deepEqual(ERROR_CODES, [
+    "FORBIDDEN", "INVALID_INPUT", "CONFLICT", "NOT_FOUND", "LIMIT_EXCEEDED", "INVALID_STATE", "APPROVAL_REQUIRED",
+    "GIT_UNAVAILABLE", "REPOSITORY_UNVERIFIED", "BUDGET_EXCEEDED", "STALE_PLAN", "IDEMPOTENCY_MISMATCH", "INTERNAL",
+  ]);
 });
 
 test("compatibilidad v1: mismas herramientas y mismos campos de entrada", () => {
@@ -133,4 +136,44 @@ test("metadatos coherentes", () => {
     if (["provision", "release"].includes(t.risk)) assert.deepEqual(t.environments, ["dev"], n);
     assert.ok(Object.isFrozen(t), n);
   }
+});
+
+const out = (name, value) => TOOLS_V2[name].output.safeParse(value).success;
+const H = "a".repeat(64);
+
+test("create_project conserva la incertidumbre Git y no equivale a registered", () => {
+  const base = { project: "inv", dry_run: false, repository_created: false };
+  assert.ok(out("create_project", { ...base, remote: "unconfirmed", state: "logical" }));
+  assert.ok(out("create_project", { ...base, dry_run: true, remote: "absent", state: "dry_run" }));
+  // Un 404 anónimo no permite afirmar existencia ni inexistencia en un booleano.
+  assert.equal(out("create_project", { ...base, repository_exists: false, state: "logical" }), false);
+  assert.equal(out("create_project", { ...base, remote: "unconfirmed", state: "registered" }), false);
+  assert.equal(out("create_project", { ...base, remote: "exists", state: "logical" }), false);
+  assert.equal(out("create_project", { ...base, remote: "absent", state: "logical", repository_created: true }), false);
+});
+
+test("register_project solo responde registered con repositorio confirmado", () => {
+  const base = { project: "web", repository: repo, environments: ["dev"], plan_version: 0, execution_authorized: false };
+  assert.ok(out("register_project", { ...base, state: "registered", remote: "exists" }));
+  assert.equal(out("register_project", { ...base, state: "registered", remote: "unconfirmed" }), false);
+  assert.equal(out("register_project", { ...base, state: "logical", remote: "exists" }), false);
+});
+
+test("plan_project conserva needs_input, preguntas y pending_review; nunca approved", () => {
+  const base = { project: "inv", plan_version: 1, questions: [], hash: H, execution_authorized: false };
+  assert.ok(out("plan_project", { ...base, state: "needs_input", questions: ["Confirmar region"] }));
+  assert.ok(out("plan_project", { ...base, state: "pending_review" }));
+  for (const state of ["approved", "draft"]) assert.equal(out("plan_project", { ...base, state }), false);
+  assert.equal(out("plan_project", { ...base, state: "pending_review", execution_authorized: true }), false);
+  // Completar el perfil: solo campos conocidos y no vacío.
+  const plan = basePlan([{ task_id: "a", title: "A", kind: "change", risk: "low" }]);
+  assert.ok(parseInput("plan_project", { project: "inv", base_plan_version: null, plan, profile: { region: "us-east-1" }, idempotency_key: "k" }).ok);
+  assert.equal(parseInput("plan_project", { project: "inv", base_plan_version: null, plan, profile: {}, idempotency_key: "k" }).ok, false);
+  assert.equal(parseInput("plan_project", { project: "inv", base_plan_version: null, plan, profile: { owner: "x" }, idempotency_key: "k" }).ok, false);
+});
+
+test("get_project_status admite el estado inicial del núcleo (plan_version 0)", () => {
+  const base = { project: "web", repository: repo, environments: ["dev"], execution_authorized: false, open_jobs: 0, last_jobs: [] };
+  assert.ok(out("get_project_status", { ...base, state: "logical", plan_version: 0 }));
+  assert.equal(out("get_project_status", { ...base, state: "approved", plan_version: 0 }), false);
 });
