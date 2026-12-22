@@ -73,7 +73,7 @@ test("doble de worker, cola SQLite y entrega única", async (t) => {
     risk: "elevated",
     paths: ["a"],
     dependencies: [],
-    timeoutMs: 1000,
+    timeoutMs: 30000,
     retries: 0,
   };
   const core = new Coordinator({

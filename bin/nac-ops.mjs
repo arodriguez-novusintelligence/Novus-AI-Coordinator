@@ -1,44 +1,21 @@
 import { control, limiter } from "../core/presence.mjs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { Coordinator } from "../core/index.mjs";
+
 import { check, granted } from "../core/policy.mjs";
-import { Relay, authorized, budget } from "../core/relay.mjs";
+import { authorized, budget } from "../core/relay.mjs";
 import { loadConfig } from "../server/config.mjs";
 import { createAuthenticator } from "../server/auth.mjs";
 const cfg = loadConfig(process.env.NAC_CONFIG);
-const project = process.env.NAC_PROJECT;
-const p = cfg.projects[project];
-check(
-  p &&
-    Object.keys(cfg.projects).length === 1 &&
-    Object.values(p.tasks).every(
-      (t) => t.kind === "review" && t.risk === "elevated" && t.retries === 0,
-    ),
-);
-const relay = new Relay();
-const core = new Coordinator({
-  ...cfg,
-  concurrency: 1,
-  adapter: relay,
-  verify: ({ result }) => relay.verified(result),
-});
+import { buildWorkers } from "../core/workers.mjs";
+
+const primary = process.env.NAC_PROJECT;
+const workers = buildWorkers(cfg, process.env);
 const db = new DatabaseSync(cfg.dbPath, { readOnly: true });
 const authenticate = createAuthenticator(cfg);
 const host = new URL(cfg.http.publicUrl).host;
-const hash = process.env.NAC_WORKER_HASH;
-check(/^[a-f0-9]{64}$/.test(hash));
 const allowStatus = limiter();
 const allowControl = limiter(60);
-const pin = process.env.NAC_TOUCH_PUBLIC;
-const actorId = process.env.NAC_TOUCH_ACTOR;
-const bindings = JSON.parse(process.env.NAC_TOUCH_BINDINGS ?? "{}");
-const enabled =
-  process.env.NAC_CONTROL_ENABLED === "1" &&
-  pin &&
-  actorId &&
-  p.approvers.includes(actorId) &&
-  !cfg.clients.some((c) => c.id === actorId);
 const server = createServer(async (req, res) => {
   const send = (status, value = {}) => {
     res.writeHead(status, {
@@ -54,6 +31,11 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== "https://" + host)
     )
       return send(403);
+    const project = req.headers["x-nac-project"] ?? primary;
+    if (!Object.hasOwn(cfg.projects, project)) return send(403);
+    const p = cfg.projects[project];
+    const { relay, hash, actorId, pin, bindings, enabled, core } =
+      workers.get(project) ?? {};
     if (req.url === "/ops/control") {
       if (!enabled) return send(404);
       if (!allowControl({ id: "control" })) return send(429);
@@ -106,15 +88,17 @@ const server = createServer(async (req, res) => {
         .all(project, Date.now() - p.windowMs);
       return send(200, {
         project,
-        jobs: core.request(actor, "list_jobs", { project }).jobs,
+        jobs: workers.get(primary).core.request(actor, "list_jobs", { project })
+          .jobs,
         tasks: Object.keys(p.tasks),
         budget: budget(rows, p),
-        last: relay.last,
-        github: relay.snapshot,
+        last: relay?.last ?? 0,
+        github: relay?.snapshot ?? null,
       });
     }
     if (
       req.url !== "/ops/worker" ||
+      !relay ||
       !authorized(req.headers.authorization, hash)
     )
       return send(401);

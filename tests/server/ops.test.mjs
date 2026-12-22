@@ -25,6 +25,13 @@ test("HTTP local aislado: un antiguo token humano no da control y el tráfico an
         allowedHosts: [host],
       },
       projects: {
+        web: {
+          approvers: [],
+          tasks: {},
+          windowMs: 60000,
+          maxCalls: 1,
+          maxPending: 1,
+        },
         demo: {
           approvers: ["operator"],
           tasks: {},
@@ -80,9 +87,10 @@ test("HTTP local aislado: un antiguo token humano no da control y el tráfico an
   });
   await import("../../bin/nac-ops.mjs");
   if (!server.listening) await once(server, "listening");
-  const post = (path, token) =>
+  const post = (path, token, project) =>
     new Promise((resolve, reject) => {
       const headers = { host };
+      if (project) headers["x-nac-project"] = project;
       if (token) headers.authorization = "Bearer " + token;
       const req = request(
         {
@@ -104,4 +112,7 @@ test("HTTP local aislado: un antiguo token humano no da control y el tráfico an
   assert.equal(await post("/ops/control"), 403);
   for (let i = 0; i < 61; i++) assert.equal(await post("/ops/status"), 401);
   assert.equal(await post("/ops/status", reader.token), 200);
+  assert.equal(await post("/ops/status", reader.token, "web"), 401);
+  assert.equal(await post("/ops/control", legacy.token, "web"), 404);
+  assert.equal(await post("/ops/worker", reader.token, "web"), 401);
 });

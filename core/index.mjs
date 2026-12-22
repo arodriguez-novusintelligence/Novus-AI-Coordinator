@@ -260,7 +260,7 @@ export class Coordinator {
       this.#controllers.get(result.job_id)?.abort();
     return result;
   }
-  #claim() {
+  #claim(scope) {
     const s = this.#store;
     return s.tx(() => {
       const now = this.#now();
@@ -279,6 +279,7 @@ export class Coordinator {
       for (const j of s.all(
         "SELECT * FROM jobs WHERE status='queued' ORDER BY created,rowid",
       )) {
+        if (scope !== undefined && j.project !== scope) continue;
         const p =
           Object.hasOwn(this.#projects, j.project) && this.#projects[j.project];
         const t = p && Object.hasOwn(p.tasks, j.task_id) && p.tasks[j.task_id];
@@ -428,7 +429,7 @@ export class Coordinator {
               /^[1-9]\d*$/.test(url.slice(prefix.length)),
           );
           const pr = await Promise.race([
-            this.#inspectPR(url, controller.signal),
+            this.#inspectPR(url, controller.signal, context),
             aborted,
           ]);
           check(
@@ -512,11 +513,7 @@ export class Coordinator {
       else {
         if (t.kind === "change")
           s.run("UPDATE jobs SET pr=? WHERE job_id=?", result.pr, j.job_id);
-        if (
-          t.kind === "review" &&
-          /^[a-f0-9]{64}$/.test(result.evidence ?? "") &&
-          current.approval
-        )
+        if (/^[a-f0-9]{64}$/.test(result.evidence ?? "") && current.approval)
           this.#event(
             j.job_id,
             current.approval,
@@ -527,10 +524,15 @@ export class Coordinator {
       return view(this.#job(j.job_id));
     });
   }
-  async tick() {
+  async tick(scope) {
+    if (scope !== undefined)
+      check(
+        identifier(scope) && Object.hasOwn(this.#projects, scope),
+        "FORBIDDEN",
+      );
     const running = [];
     for (let i = 0; i < this.#capacity; i++) {
-      const claim = this.#claim();
+      const claim = this.#claim(scope);
       if (!claim) break;
       running.push(this.#execute(claim));
     }

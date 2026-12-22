@@ -79,7 +79,14 @@ export class AgentBridge {
       .filter((r) => r.project === project)
       .map(({ id, task_id, from_agent }) => ({ id, task_id, from_agent }));
   }
-  async execute({ task, task_id, project, engine, signal }) {
+  async execute({
+    task,
+    task_id,
+    project,
+    engine,
+    signal,
+    proposalOnly = false,
+  }) {
     let dispatched = false;
     try {
       check(Object.hasOwn(this.#bindings, project));
@@ -121,6 +128,7 @@ export class AgentBridge {
             b.repository === task.repository),
       );
       check(engine === "codex" || engine === "claude");
+      if (proposalOnly) check(write && engine === "codex");
       await this.whoami();
       if (write) {
         const origin = git("remote", "get-url", "origin").replace(/\.git$/, "");
@@ -132,8 +140,13 @@ export class AgentBridge {
       const timeout_min = Math.floor(task.timeoutMs / 60000);
       check(!signal.aborted && timeout_min >= 1);
       const args = { cwd: b.cwd, prompt: b.prompt, timeout_min };
+      if (proposalOnly) {
+        args.prompt +=
+          "\nDevuelve exclusivamente un objeto JSON sin markdown. Cada clave es una de estas rutas y cada valor contiene su archivo completo como texto. No escribas, no abras PR y no ejecutes comandos externos. Rutas exactas: " +
+          JSON.stringify(task.paths);
+      }
       if (engine === "codex")
-        args.sandbox = write ? "workspace-write" : "read-only";
+        args.sandbox = write && !proposalOnly ? "workspace-write" : "read-only";
       else args.permission_mode = write ? "default" : "plan";
       dispatched = true;
       const response = await this.#call("ask_" + engine, args, {
@@ -149,12 +162,14 @@ export class AgentBridge {
         !response.answer.trim()
       )
         return { status: "blocked", ...stats };
-      const pr = write
-        ? response.answer.match(
-            /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*/,
-          )?.[0]
-        : undefined;
-      const head = write ? git("rev-parse", "HEAD") : undefined;
+      const pr =
+        write && !proposalOnly
+          ? response.answer.match(
+              /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*/,
+            )?.[0]
+          : undefined;
+      const head =
+        write && !proposalOnly ? git("rev-parse", "HEAD") : undefined;
       return { status: "ok", answer: response.answer, pr, head, ...stats };
     } catch {
       // Un fallo de transporte tras enviar la solicitud puede ocultar un proceso vivo.
