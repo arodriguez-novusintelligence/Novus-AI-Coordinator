@@ -104,8 +104,12 @@ export function validateConfig(raw) {
       const profile = `${c.auth.subject}\0${c.auth.clientId ?? ""}`;
       if (profiles.has(profile)) fail(`${where}.auth: sujeto y clientId duplicados`);
       profiles.add(profile);
-      if (Object.values(c.grants ?? {}).some((ops) => Array.isArray(ops) && ops.some((o) => WRITE_OPERATIONS.includes(o))) && c.auth.clientId === undefined)
-        fail(`${where}: un perfil OAuth con escritura debe fijar auth.clientId`);
+      // Un perfil OAuth con escritura debe fijar el conector (clientId) y las tareas de cada proyecto donde escribe.
+      for (const [project, ops] of Object.entries(c.grants ?? {})) {
+        if (!Array.isArray(ops) || !ops.some((o) => WRITE_OPERATIONS.includes(o))) continue;
+        if (c.auth.clientId === undefined) fail(`${where}: un perfil OAuth con escritura debe fijar auth.clientId`);
+        if (!Array.isArray(c.tasks?.[project])) fail(`${where}: un perfil OAuth con escritura debe fijar tasks.${project}`);
+      }
     } else fail(`${where}.auth.type debe ser token u oauth`);
     if (!plain(c.grants)) fail(`${where}.grants debe ser un objeto`);
     for (const [project, ops] of Object.entries(c.grants)) {

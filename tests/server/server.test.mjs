@@ -309,6 +309,8 @@ test("la configuración rechaza valores inseguros", () => {
   assert.ok(validateConfig(withOauth([o({ subject: "u" }, { alpha: ["list_jobs"] }), o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"] }, { tasks: { alpha: ["leer"] } })])));
   bad.push(
     withOauth([o({ subject: "u" }, { alpha: ["submit_job"] })]),
+    withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"] })]),
+    withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"], beta: ["submit_job"] }, { tasks: { alpha: ["leer"] } })]),
     withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["list_jobs"] }), o({ subject: "u", clientId: "c1" }, { alpha: ["get_job"] })]),
     withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"] }, { tasks: { alpha: ["no-existe"] } })]),
     withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"] }, { tasks: { beta: ["leer"] } })]),
