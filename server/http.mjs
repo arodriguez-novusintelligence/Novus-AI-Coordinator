@@ -3,6 +3,7 @@
 import { createServer } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { buildMcpServer } from "./tools.mjs";
+import { errorKind } from "./log.mjs";
 
 class BodyTooLarge extends Error {}
 
@@ -109,7 +110,7 @@ export function createHttpServer({ config, core, authenticate, log = () => {}, n
       await transport.handleRequest(req, res, body);
     } catch (e) {
       if (e instanceof BodyTooLarge) return send(res, 413, { error: "PAYLOAD_TOO_LARGE" }, { connection: "close" });
-      log({ event: "http_error", error: String(e?.message ?? e).slice(0, 200) });
+      log({ event: "http_error", error: errorKind(e) });
       send(res, 500, { error: "INTERNAL" });
     }
   });
