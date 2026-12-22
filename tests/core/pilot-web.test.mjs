@@ -294,3 +294,40 @@ test("doble de Agent Bridge, la propuesta de cambio se genera en lectura", async
   assert.equal(sandbox, "read-only");
   assert.equal(result.pr, undefined);
 });
+
+import { buildProbes, probeReply, probeRequest } from "../../core/probe.mjs";
+import { createHash, randomBytes } from "node:crypto";
+test("la sonda valida ambas huellas sin admitir sondeos, resultados ni permisos", () => {
+  const token = randomBytes(32).toString("base64url");
+  const header = "Bearer " + token;
+  const hash = createHash("sha256").update(token).digest("hex");
+  const local = { repo: repository, allowChanges: false, bindings: {
+    pilot: { task, repository, branch, head: revision, revision, engine: "codex" },
+  }};
+  const data = probeRequest(local);
+  const config = { ...cfg, projects: {web: {...policy, approvers: []}} };
+  const make = (c = config, w = new Map()) => buildProbes(c, w, {
+    NAC_PROBES: JSON.stringify({web: {hash, binding: digest(local.bindings.pilot)}}),
+  });
+  const probe = make().get("web");
+  assert.deepEqual(probeReply(probe, header, data), {mode: "probe", execution: false});
+  assert.throws(() => probeReply(probe, "", data));
+  for (const patch of [{op:"poll"}, {op:"finish"}, {task_id:"x"}, {binding:"x"}, {policy:"x"}, {offer:true}])
+    assert.throws(() => probeReply(probe, header, {...data, ...patch}));
+  assert.throws(() => make(cfg));
+  assert.throws(() => make(config, new Map([["web", {hash: env.NAC_WORKER_HASH}]])));
+  assert.throws(() => make(config, new Map([["primary", {hash}]])));
+  assert.throws(() => make({...config, clients:[{auth:{type:"oauth"}, grants:{web:["submit_job"]}}]}));
+  assert.throws(() => probeRequest({...local, allowChanges:true}));
+});
+
+test("una credencial de cancelación también bloquea el diagnóstico", () => {
+  const config = {
+    ...cfg,
+    projects: {web: {...policy, approvers: []}},
+    clients: [{auth: {type:"oauth"}, grants: {web:["cancel_job"]}}],
+  };
+  assert.throws(() => buildProbes(config, new Map(), {
+    NAC_PROBES: JSON.stringify({web: {hash: profile.hash, binding: profile.bindings.pilot}}),
+  }));
+});
