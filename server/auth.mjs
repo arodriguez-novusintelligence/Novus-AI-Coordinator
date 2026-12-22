@@ -1,7 +1,8 @@
 // Autenticación de clientes MCP remotos.
 // - Token opaco: el servidor solo conoce su SHA-256 (config privada).
 // - OAuth 2.1: JWT firmado por el servidor de autorización configurado
-//   (issuer, audience, JWKS); el «sub» se asocia a un cliente de la config.
+//   (issuer, audience, JWKS); el «sub» y, si se configura, el client_id del token
+//   seleccionan el perfil de la config.
 // La identidad y los permisos salen siempre de la configuración, nunca de la petición.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -17,13 +18,17 @@ export function newToken() {
   return { token, sha256: hashToken(token) };
 }
 
-const actorOf = (c) => Object.freeze({ id: c.id, human: c.human, grants: structuredClone(c.grants) });
+const actorOf = (c) =>
+  Object.freeze({ id: c.id, human: c.human, grants: structuredClone(c.grants), ...(c.tasks ? { tasks: structuredClone(c.tasks) } : {}) });
+const profileKey = (subject, clientId = "") => `${subject}\0${clientId}`;
 
 export function createAuthenticator(config, { jwks } = {}) {
   const tokens = config.clients
     .filter((c) => c.auth.type === "token")
     .map((c) => ({ client: c, digest: Buffer.from(c.auth.sha256, "hex") }));
-  const subjects = new Map(config.clients.filter((c) => c.auth.type === "oauth").map((c) => [c.auth.subject, c]));
+  const profiles = new Map(
+    config.clients.filter((c) => c.auth.type === "oauth").map((c) => [profileKey(c.auth.subject, c.auth.clientId), c]),
+  );
   const oauth = config.oauth;
   const keyset = oauth ? (jwks ?? createRemoteJWKSet(new URL(oauth.jwksUrl), { timeoutDuration: 5000 })) : null;
 
@@ -45,7 +50,9 @@ export function createAuthenticator(config, { jwks } = {}) {
           const scopes = typeof payload.scope === "string" ? payload.scope.split(" ") : [];
           if (!scopes.includes(oauth.requiredScope)) return null;
         }
-        const client = subjects.get(payload.sub);
+        // Un perfil ligado a este client_id tiene prioridad; si no existe, se usa el genérico del sujeto.
+        const clientId = typeof payload.client_id === "string" ? payload.client_id : typeof payload.azp === "string" ? payload.azp : "";
+        const client = (clientId && profiles.get(profileKey(payload.sub, clientId))) || profiles.get(profileKey(payload.sub));
         return client ? actorOf(client) : null;
       } catch {
         return null;
