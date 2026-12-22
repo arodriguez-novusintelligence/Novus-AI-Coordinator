@@ -1,3 +1,5 @@
+import CryptoKit
+import AppKit
 import Foundation
 import Security
 import LocalAuthentication
@@ -7,7 +9,69 @@ func fail() -> Never {
     FileHandle.standardError.write(Data("No se pudo confirmar con Touch ID.\n".utf8))
     exit(1)
 }
-let tag = Data("com.novus.nac.presence.v1".utf8)
+
+func fingerprint(_ text: String) -> String {
+    SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+}
+
+func review(_ input: Data) -> (Data, String) {
+    guard input.count <= 131072,
+          let parts = try? JSONDecoder().decode([String].self, from: input),
+          parts.count == 3 else { fail() }
+    let data = Data(parts[0].utf8)
+    guard data.count <= 2048,
+          let fields = try? JSONSerialization.jsonObject(with: data) as? [Any],
+          fields.count == 11, fields[0] as? String == "NAC-v1",
+          let host = fields[1] as? String, let project = fields[2] as? String,
+          let op = fields[3] as? String, ["approve_job","revoke_job","attest_review"].contains(op),
+          let job = fields[4] as? String, let taskID = fields[5] as? String,
+          let at = fields[8] as? Int64,
+          abs(Date().timeIntervalSince1970 - Double(at)/1000) <= 60,
+          let revision = fields[9] as? String, let evidence = fields[10] as? String,
+          fields[6] as? String == fingerprint(parts[2]),
+          fields[7] as? String == fingerprint(parts[1]),
+          let binding = try? JSONSerialization.jsonObject(with: Data(parts[1].utf8)) as? NSDictionary,
+          let task = try? JSONSerialization.jsonObject(with: Data(parts[2].utf8)) as? NSDictionary,
+          let embedded = binding["task"] as? NSDictionary, embedded == task,
+          let branch = binding["branch"] as? String,
+          binding["head"] as? String == revision, task["revision"] as? String == revision,
+          revision.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil,
+          (task["kind"] as? String == "review" ||
+           (task["kind"] as? String == "change" && task["branch"] as? String == branch)),
+          (op == "attest_review" ? evidence.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil : evidence.isEmpty)
+    else { fail() }
+    for value in [host, project, job, taskID, branch] {
+        guard !value.isEmpty, value.utf8.count <= 255,
+              value.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }) else { fail() }
+    }
+    guard !parts[1].unicodeScalars.contains(where: {
+        $0.properties.generalCategory == .format || $0.properties.generalCategory == .control
+    }) else { fail() }
+    return (data, """
+    \(op) · \(host)
+    Proyecto \(project)
+    Tarea \(taskID)
+    Trabajo \(job)
+    Rama \(branch)
+    SHA \(revision)
+    Evidencia \(evidence)
+    Plantilla completa
+    \(parts[1])
+    Mensaje que se firmará
+    \(parts[0])
+    """)
+}
+
+#if VALIDATE_ONLY
+_ = review(FileHandle.standardInput.readData(ofLength: 131073))
+#else
+guard let me = SecTaskCreateFromSelf(nil),
+      let team = SecTaskCopyValueForEntitlement(me, "com.apple.developer.team-identifier" as CFString, nil) as? String,
+      !team.isEmpty,
+      let groups = SecTaskCopyValueForEntitlement(me, "keychain-access-groups" as CFString, nil) as? [String],
+      groups == [team + ".com.novus.nac.presence"] else { fail() }
+let group = groups[0]
+let tag = Data("com.novus.nac.presence.v2".utf8)
 let context = LAContext()
 context.touchIDAuthenticationAllowableReuseDuration = 0
 context.localizedFallbackTitle = ""
@@ -19,11 +83,12 @@ if args.count == 2 && args[1] == "enroll" {
         kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         [.privateKeyUsage, .biometryCurrentSet], nil) else { fail() }
     let params: [CFString: Any] = [
+        kSecUseDataProtectionKeychain: true,
         kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
         kSecAttrKeySizeInBits: 256,
         kSecAttrTokenID: kSecAttrTokenIDSecureEnclave,
         kSecPrivateKeyAttrs: [
-            kSecAttrIsPermanent: true, kSecAttrApplicationTag: tag,
+            kSecAttrAccessGroup: group, kSecAttrIsPermanent: true, kSecAttrApplicationTag: tag,
             kSecAttrAccessControl: acl
         ] as [CFString: Any]
     ]
@@ -37,16 +102,31 @@ if args.count == 2 && args[1] == "enroll" {
     print((prefix + raw).base64EncodedString())
     exit(0)
 }
-let data = FileHandle.standardInput.readDataToEndOfFile()
-guard args.count == 2, args[1] == "sign", data.count <= 2048,
-      let fields = try? JSONSerialization.jsonObject(with: data) as? [Any],
-      fields.count == 11, fields[0] as? String == "NAC-v1",
-      let op = fields[3] as? String, ["approve_job","revoke_job","attest_review"].contains(op),
-      let job = fields[4] as? String, let task = fields[5] as? String,
-      let project = fields[2] as? String, let binding = fields[7] as? String,
-      let revision = fields[9] as? String, let evidence = fields[10] as? String else { fail() }
-context.localizedReason = "\(op) · \(project) · \(task) · Git \(revision.prefix(10)) · plantilla \(binding.prefix(12)) · \(evidence.prefix(12)) · \(job)"
+
+guard args.count == 2, args[1] == "sign" else { fail() }
+let (data, summary) = review(FileHandle.standardInput.readData(ofLength: 131073))
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let alert = NSAlert()
+alert.messageText = "Revisa la operación antes de usar Touch ID"
+let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 580, height: 380))
+scroll.hasVerticalScroller = true
+let view = NSTextView(frame: scroll.contentView.bounds)
+view.isEditable = false
+view.isSelectable = true
+view.isVerticallyResizable = true
+view.textContainer?.widthTracksTextView = true
+view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+view.string = summary
+scroll.documentView = view
+alert.accessoryView = scroll
+alert.addButton(withTitle: "Cancelar")
+alert.addButton(withTitle: "Continuar con Touch ID")
+app.activate(ignoringOtherApps: true)
+guard alert.runModal() == .alertSecondButtonReturn else { fail() }
+context.localizedReason = "Firmar la operación revisada en Novus AI Coordinator"
 let query: [CFString: Any] = [
+    kSecUseDataProtectionKeychain: true, kSecAttrAccessGroup: group,
     kSecClass: kSecClassKey, kSecAttrApplicationTag: tag,
     kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
     kSecAttrTokenID: kSecAttrTokenIDSecureEnclave,
@@ -58,3 +138,5 @@ guard SecItemCopyMatching(query as CFDictionary, &ref) == errSecSuccess,
 let key = value as! SecKey
 guard let signature = SecKeyCreateSignature(key,.ecdsaSignatureMessageX962SHA256,data as CFData,nil) else { fail() }
 print((signature as Data).base64EncodedString())
+
+#endif

@@ -3,7 +3,7 @@ import { readFileSync, statSync, writeFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { message } from "../core/presence.mjs";
 import { execFileSync } from "node:child_process";
-import { digest, check } from "../core/policy.mjs";
+import { canonical, digest, check } from "../core/policy.mjs";
 const file = process.env.NAC_MAC;
 const dir = dirname(file);
 function load(name) {
@@ -106,7 +106,7 @@ if (action === "submit") {
     evidence,
   };
   const signature = execFileSync("/usr/local/libexec/nac-presence", ["sign"], {
-    input: message(data),
+    input: JSON.stringify([message(data), canonical(b), canonical(b.task)]),
     encoding: "utf8",
     timeout: 55000,
   }).trim();
