@@ -112,6 +112,7 @@ test("doble de worker, cola SQLite y entrega única", async (t) => {
   assert.throws(() => relay.finish({ ticket, status: "ok" }));
   const evidence = "a".repeat(64);
   relay.finish({ ticket, status: "ok", evidence });
+  assert.equal(relay.poll(core), null);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
     core.request(actor, "get_job", { project: "demo", job_id }).status,

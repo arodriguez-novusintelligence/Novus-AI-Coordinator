@@ -61,7 +61,7 @@ if (action === "submit") {
   const job = await call("get_job", { job_id: id });
   check(Object.hasOwn(cfg.bindings, job.task_id));
   const b = cfg.bindings[job.task_id];
-  check(job.engine === b.engine);
+  check(job.engine === b.engine && b.head === b.task.revision);
   const operation = action === "attest" ? "attest_review" : action + "_job";
   let evidence = "";
   if (action === "attest") {
@@ -90,6 +90,7 @@ if (action === "submit") {
     job_id: id,
     task_id: job.task_id,
     policy: digest(b.task),
+    revision: b.task.revision,
     binding: digest(b),
     at: Date.now(),
     evidence,
