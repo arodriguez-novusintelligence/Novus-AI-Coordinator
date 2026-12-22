@@ -48,6 +48,13 @@ async function setup(t, overrides = {}) {
       { id: "test-reader", human: false, auth: { type: "token", sha256: reader.sha256 }, grants: { alpha: READ } },
       { id: "test-beta", human: false, auth: { type: "token", sha256: other.sha256 }, grants: { beta: READ } },
       { id: "test-chatgpt", human: false, auth: { type: "oauth", subject: "user-123" }, grants: { alpha: READ } },
+      {
+        id: "test-chatgpt-envio",
+        human: false,
+        auth: { type: "oauth", subject: "user-123", clientId: "conector-envio" },
+        grants: { alpha: ["submit_job"] },
+        tasks: { alpha: ["leer"] },
+      },
     ],
     projects,
   });
@@ -208,6 +215,40 @@ test("OAuth: JWT válido entra; caducado, de otra audiencia, emisor, sujeto o si
   for (const token of bad) assert.equal((await raw({ authorization: `Bearer ${token}` })).status, 401);
 });
 
+test("OAuth: el perfil de envío depende del client_id y queda limitado a su tarea", async (t) => {
+  const { connect, jwt } = await setup(t);
+  // Conector de lectura (otro client_id o sin él): seis lecturas, nunca submit_job.
+  for (const claims of [{}, { client_id: "conector-lectura" }]) {
+    const reader = await connect(await jwt(claims));
+    assert.deepEqual((await reader.listTools()).tools.map((x) => x.name).sort(), [...READ].sort());
+    const r = await reader.callTool({ name: "submit_job", arguments: { project: "alpha", task_id: "leer", idempotency_key: "k-lector" } });
+    assert.equal(r.isError, true);
+  }
+  // Conector de envío: solo submit_job, solo alpha y solo la tarea reservada.
+  const envio = await connect(await jwt({ client_id: "conector-envio" }));
+  assert.deepEqual((await envio.listTools()).tools.map((x) => x.name), ["submit_job"]);
+  assert.deepEqual(await call(envio, "submit_job", { project: "alpha", task_id: "revisar", idempotency_key: "k-otra" }), {
+    error: true,
+    data: { error: "FORBIDDEN" },
+  });
+  assert.deepEqual(await call(envio, "submit_job", { project: "beta", task_id: "leer", idempotency_key: "k-beta" }), {
+    error: true,
+    data: { error: "FORBIDDEN" },
+  });
+  const ok = await call(envio, "submit_job", { project: "alpha", task_id: "leer", idempotency_key: "k-piloto" });
+  assert.equal(ok.error, false);
+  // Idempotencia: la misma clave devuelve el mismo trabajo.
+  const again = await call(envio, "submit_job", { project: "alpha", task_id: "leer", idempotency_key: "k-piloto" });
+  assert.equal(again.data.job_id, ok.data.job_id);
+  // El mismo usuario por el conector de lectura ve el trabajo, pero no puede cancelarlo.
+  const reader = await connect(await jwt());
+  assert.equal((await call(reader, "list_jobs", { project: "alpha" })).data.jobs.length, 1);
+  assert.equal((await reader.callTool({ name: "cancel_job", arguments: { project: "alpha", job_id: ok.data.job_id, idempotency_key: "k-c" } })).isError, true);
+  // Un client_id de envío con otro sujeto no hereda el perfil.
+  const { raw } = await setup(t);
+  assert.equal((await raw({ authorization: `Bearer ${await jwt({ client_id: "conector-envio" }, { subject: "otro" })}` })).status, 401);
+});
+
 test("protecciones HTTP: Host, Origin, método, ruta, tamaño y JSON", async (t) => {
   const { raw, tokens, port } = await setup(t);
   const auth = { authorization: `Bearer ${tokens.reader}` };
@@ -262,5 +303,19 @@ test("la configuración rechaza valores inseguros", () => {
     { ...base, oauth: { issuer: "http://inseguro.test", audience: "a", jwksUrl: "https://x.test/jwks" }, http: { ...base.http, publicUrl: "https://nac.test" } },
     { ...base, extra: true },
   ];
-  for (const cfg of bad) assert.throws(() => validateConfig(cfg), ConfigError, JSON.stringify(cfg).slice(0, 120));
+  const oauth = { issuer: "https://auth.test/", audience: "https://nac.test/mcp", jwksUrl: "https://auth.test/jwks" };
+  const withOauth = (clients) => ({ ...base, oauth, http: { ...base.http, publicUrl: "https://nac.test" }, clients });
+  const o = (auth, grants, extra = {}) => ({ id: `test-${Math.random().toString(36).slice(2, 8)}`, human: false, auth: { type: "oauth", ...auth }, grants, ...extra });
+  assert.ok(validateConfig(withOauth([o({ subject: "u" }, { alpha: ["list_jobs"] }), o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"] }, { tasks: { alpha: ["leer"] } })])));
+  bad.push(
+    withOauth([o({ subject: "u" }, { alpha: ["submit_job"] })]),
+    withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"] })]),
+    withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"], beta: ["submit_job"] }, { tasks: { alpha: ["leer"] } })]),
+    withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["list_jobs"] }), o({ subject: "u", clientId: "c1" }, { alpha: ["get_job"] })]),
+    withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"] }, { tasks: { alpha: ["no-existe"] } })]),
+    withOauth([o({ subject: "u", clientId: "c1" }, { alpha: ["submit_job"] }, { tasks: { beta: ["leer"] } })]),
+    withOauth([o({ subject: "u", clientId: "c 1" }, { alpha: ["list_jobs"] })]),
+    { ...base, clients: [{ ...base.clients[0], auth: { ...base.clients[0].auth, clientId: "c1" } }] },
+  );
+  for (const cfg of bad) assert.throws(() => validateConfig(cfg), ConfigError, JSON.stringify(cfg.clients ?? cfg).slice(0, 160));
 });
