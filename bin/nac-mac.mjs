@@ -1,3 +1,4 @@
+import { probeRequest } from "../core/probe.mjs";
 import { readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -164,6 +165,13 @@ async function run(offer) {
   } finally {
     await client.close();
   }
+}
+if (process.argv.includes("--probe")) {
+  check(!process.env.NAC_PR_TOKEN);
+  const result = await post(probeRequest(cfg));
+  check(result.mode === "probe" && result.execution === false && !result.offer);
+  console.log("PROBE_OK EXECUTION_DISABLED");
+  process.exit(0);
 }
 let next = 0;
 do {

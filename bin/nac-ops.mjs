@@ -1,3 +1,4 @@
+import { buildProbes, probeReply } from "../core/probe.mjs";
 import { control, limiter } from "../core/presence.mjs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -11,6 +12,7 @@ import { buildWorkers } from "../core/workers.mjs";
 const cfg = loadConfig(process.env.NAC_CONFIG);
 const primary = process.env.NAC_PROJECT;
 const workers = buildWorkers(cfg, process.env);
+const probes = buildProbes(cfg, workers, process.env);
 const db = new DatabaseSync(cfg.dbPath, { readOnly: true });
 const authenticate = createAuthenticator(cfg);
 const host = new URL(cfg.http.publicUrl).host;
@@ -96,10 +98,11 @@ const server = createServer(async (req, res) => {
         github: relay?.snapshot ?? null,
       });
     }
+    const probe = probes.get(project);
     if (
       req.url !== "/ops/worker" ||
-      !relay ||
-      !authorized(req.headers.authorization, hash)
+      (!relay && !probe) ||
+      !authorized(req.headers.authorization, probe?.hash ?? hash)
     )
       return send(401);
     let raw = "";
@@ -109,6 +112,7 @@ const server = createServer(async (req, res) => {
       check(raw.length <= 16384);
     }
     const data = JSON.parse(raw);
+    if (probe) return send(200, probeReply(probe, req.headers.authorization, data));
     if (data.op === "poll") {
       const offer = relay.poll(core, data.github);
       return send(200, {
