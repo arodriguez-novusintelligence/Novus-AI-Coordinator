@@ -20,6 +20,7 @@ export const operations = Object.freeze([
   "cancel_job",
   "approve_job",
   "revoke_job",
+  "resolve_job",
 ]);
 export const identifier = (v) =>
   typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/.test(v);
@@ -33,7 +34,19 @@ export function keys(value, allowed) {
   check(object(value) && Object.keys(value).every((k) => allowed.includes(k)));
 }
 export function digest(data) {
-  return createHash("sha256").update(JSON.stringify(data)).digest("hex");
+  return createHash("sha256")
+    .update(
+      JSON.stringify(data, (_, v) =>
+        object(v)
+          ? Object.fromEntries(
+              Object.keys(v)
+                .sort()
+                .map((k) => [k, v[k]]),
+            )
+          : v,
+      ),
+    )
+    .digest("hex");
 }
 
 export function classify(task) {
@@ -48,12 +61,16 @@ export function classify(task) {
 }
 export function independent(a, b) {
   return (
-    a.workspace !== b.workspace &&
-    a.paths.every((x) =>
-      b.paths.every(
-        (y) => x !== y && !x.startsWith(y + "/") && !y.startsWith(x + "/"),
-      ),
-    )
+    a.workspace.toLowerCase() !== b.workspace.toLowerCase() &&
+    a.paths
+      .map((x) => x.toLowerCase())
+      .every((x) =>
+        b.paths
+          .map((x) => x.toLowerCase())
+          .every(
+            (y) => x !== y && !x.startsWith(y + "/") && !y.startsWith(x + "/"),
+          ),
+      )
   );
 }
 export function validate(projects) {
@@ -99,6 +116,7 @@ export function validate(projects) {
         "parallel",
         "repository",
         "branch",
+        "author",
       ]);
       check(
         ["review", "change"].includes(t.kind) &&
@@ -129,7 +147,8 @@ export function validate(projects) {
       check(Array.isArray(t.dependencies) && t.dependencies.length <= 32);
       if (t.kind === "change")
         check(
-          typeof t.repository === "string" &&
+          identifier(t.author) &&
+            typeof t.repository === "string" &&
             /^[\w.-]+\/[\w.-]+$/.test(t.repository) &&
             typeof t.branch === "string" &&
             /^(codex|claude)\/[\w-]+$/.test(t.branch),

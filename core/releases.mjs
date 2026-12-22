@@ -1,3 +1,4 @@
+import { localReleases } from "./local-releases.mjs";
 import { openStore } from "./store.mjs";
 import {
   check,
@@ -53,7 +54,8 @@ export class ReleaseGuard {
   constructor({ dbPath, provider, policy, now = Date.now }) {
     this.#store = openStore(dbPath);
     this.#now = now;
-    this.#provider = provider;
+    this.#provider =
+      provider === "local" ? localReleases(this.#store.db) : provider;
     this.#policy = policy;
   }
   close() {

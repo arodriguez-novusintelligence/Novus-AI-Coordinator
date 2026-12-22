@@ -1,3 +1,4 @@
+import { inspectGitHubPR } from "./github.mjs";
 import { randomUUID } from "node:crypto";
 import { openStore } from "./store.mjs";
 import {
@@ -14,7 +15,7 @@ import {
 } from "./policy.mjs";
 export { operations, CoordinatorError };
 const iso = (ts) => new Date(ts).toISOString();
-const active = ["claimed", "running", "cancelling"];
+
 const needsApproval = (t) => t.kind === "change" || t.risk === "elevated";
 function view(j) {
   const {
@@ -48,6 +49,7 @@ export class Coordinator {
   #capacity;
   #now;
   #verify;
+  #inspectPR;
   #controllers = new Map();
   constructor({
     dbPath,
@@ -56,12 +58,14 @@ export class Coordinator {
     concurrency = 1,
     now = Date.now,
     verify,
+    inspectPR,
   }) {
     check([1, 2].includes(concurrency));
     this.#projects = validate(structuredClone(projects));
     this.#capacity = concurrency;
     this.#adapter = adapter;
     this.#verify = verify;
+    this.#inspectPR = inspectPR ?? inspectGitHubPR;
     this.#now = now;
     this.#store = openStore(dbPath);
   }
@@ -109,12 +113,16 @@ export class Coordinator {
     const p = this.#projects[project];
     const submit = operation === "submit_job";
     const write =
-      submit || ["approve_job", "cancel_job", "revoke_job"].includes(operation);
+      submit ||
+      ["resolve_job", "approve_job", "cancel_job", "revoke_job"].includes(
+        operation,
+      );
     const list = operation === "list_jobs";
     const fields = [
       "project",
       ...(list ? [] : [submit ? "task_id" : "job_id"]),
       ...(write ? ["idempotency_key"] : []),
+      ...(operation === "resolve_job" ? ["termination_evidence"] : []),
     ];
     keys(input, fields);
     check(fields.every((k) => identifier(input[k])));
@@ -198,6 +206,25 @@ export class Coordinator {
           this.#now(),
         );
         this.#event(job_id, actor.id, status);
+      } else if (operation === "resolve_job") {
+        check(
+          actor.human === true &&
+            actor.id !== j.actor &&
+            p.approvers.includes(actor.id),
+          "FORBIDDEN",
+        );
+        check(
+          j.status === "blocked" && j.reason === "outcome_unknown",
+          "INVALID_STATE",
+        );
+        check(/^[0-9a-f]{64}$/.test(input.termination_evidence));
+        this.#event(
+          job_id,
+          actor.id,
+          "termination_attested:" + input.termination_evidence,
+        );
+        s.run("UPDATE calls SET settled=1 WHERE lease=?", j.lease);
+        this.#change(job_id, "cancelled", "resolved_by_human", actor.id);
       } else if (operation === "approve_job") {
         check(
           actor.human === true &&
@@ -228,7 +255,7 @@ export class Coordinator {
       }
       s.run("INSERT INTO requests VALUES(?,?,?)", scope, payload, job_id);
       return view(this.#job(job_id));
-    });
+    }, write);
     if (result.status === "cancelling")
       this.#controllers.get(result.job_id)?.abort();
     return result;
@@ -276,7 +303,11 @@ export class Coordinator {
           this.#change(j.job_id, "blocked", "dependency_failed");
           continue;
         }
-        if (deps.some((d) => d !== "completed")) continue;
+        if (deps.some((d) => d !== "completed")) {
+          if (now - j.created >= p.windowMs)
+            this.#change(j.job_id, "blocked", "dependency_timeout");
+          continue;
+        }
         if (
           busy.some((b) => {
             const other = this.#projects[b.project]?.tasks?.[b.task_id];
@@ -314,7 +345,7 @@ export class Coordinator {
       )
         return false;
       const used = s.get(
-        "SELECT COUNT(*) n,coalesce(sum(reserved_tokens),0) tokens,coalesce(sum(reserved_cost),0) cost FROM calls WHERE project=? AND (started>=? OR duration_ms IS NULL)",
+        "SELECT COUNT(*) n,coalesce(sum(reserved_tokens),0) tokens,coalesce(sum(reserved_cost),0) cost FROM calls WHERE project=? AND (started>=? OR settled=0)",
         j.project,
         now - p.windowMs,
       );
@@ -325,7 +356,11 @@ export class Coordinator {
         used.cost + (t.costMicros ?? 0) > (p.maxCostMicros ?? Infinity)
       )
         reason = "budget_exceeded";
-      else if (!this.#adapter?.execute || !this.#verify)
+      else if (
+        typeof this.#adapter?.execute !== "function" ||
+        typeof this.#verify !== "function" ||
+        (t.kind === "change" && typeof this.#inspectPR !== "function")
+      )
         reason = "capability_missing";
       else if (
         (t.tokens || t.costMicros) &&
@@ -375,12 +410,39 @@ export class Coordinator {
       const aborted = new Promise((_, reject) =>
         controller.signal.addEventListener(
           "abort",
-          () => reject(new Error("aborted")),
+          () => {
+            // Una ventana corta permite recibir confirmación explícita de parada.
+            setTimeout(() => reject(new Error("aborted")), 100);
+          },
           { once: true },
         ),
       );
       result = await Promise.race([this.#adapter.execute(context), aborted]);
       if (result?.status === "ok" && !controller.signal.aborted) {
+        if (t.kind === "change") {
+          const url = result.pr;
+          const prefix = "https://github.com/" + t.repository + "/pull/";
+          check(
+            typeof url === "string" &&
+              url.startsWith(prefix) &&
+              /^[1-9]\d*$/.test(url.slice(prefix.length)),
+          );
+          const pr = await Promise.race([
+            this.#inspectPR(url, controller.signal),
+            aborted,
+          ]);
+          check(
+            pr?.url === url &&
+              pr.state === "OPEN" &&
+              pr.baseRefName === "main" &&
+              pr.headRefName === t.branch &&
+              pr.author?.login === t.author &&
+              pr.isCrossRepository === false &&
+              typeof result.head === "string" &&
+              /^[0-9a-f]{40}$/.test(result.head) &&
+              pr.headRefOid === result.head,
+          );
+        }
         verified =
           (await Promise.race([
             this.#verify({ ...context, result }),
@@ -406,21 +468,32 @@ export class Coordinator {
       const tokens = metric(result?.tokens),
         cost = metric(result?.cost_micros);
       s.run(
-        "UPDATE calls SET duration_ms=?-started,tokens=?,cost_micros=?,source=? WHERE lease=?",
+        "UPDATE calls SET settled=1,duration_ms=?-started,tokens=?,cost_micros=?,source=? WHERE lease=?",
         now,
         tokens,
         cost,
         tokens === null && cost === null ? null : j.engine,
         j.lease,
       );
+      if (
+        (!result || controller.signal.aborted || now >= current.expires) &&
+        result?.stopped !== true
+      )
+        s.run("UPDATE calls SET settled=0 WHERE lease=?", j.lease);
       const set = (status, reason) => this.#change(j.job_id, status, reason);
-      if (!result || controller.signal.aborted || now >= current.expires)
+      if (
+        current.status === "cancelling" &&
+        result?.status === "cancelled" &&
+        result.stopped === true
+      )
+        set("cancelled", "cancelled");
+      else if (!result || controller.signal.aborted || now >= current.expires)
         set("blocked", "outcome_unknown");
       else if (current.status === "cancelling") set("cancelled", "cancelled");
       else if (result.status === "retryable" && result.not_started === true)
         set(
           current.attempts <= t.retries ? "queued" : "blocked",
-          "retry_limit",
+          current.attempts <= t.retries ? "retry_scheduled" : "retry_limit",
         );
       else if (result.status === "blocked")
         set("blocked", "bridge_unavailable");
@@ -431,18 +504,6 @@ export class Coordinator {
         set("blocked", "usage_invalid");
       else if (result.status !== "ok" || !verified)
         set("failed", "quality_gate");
-      else if (
-        t.kind === "change" &&
-        !(
-          typeof result.pr === "string" &&
-          result.pr.startsWith(
-            "https://github.com/" + t.repository + "/pull/",
-          ) &&
-          /^[1-9]\d*$/.test(result.pr.split("/pull/")[1]) &&
-          result.pr.split("/pull/").length === 2
-        )
-      )
-        set("failed", "missing_pr");
       else {
         if (t.kind === "change")
           s.run("UPDATE jobs SET pr=? WHERE job_id=?", result.pr, j.job_id);

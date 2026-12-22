@@ -33,7 +33,7 @@ export function openStore(path) {
  CREATE TABLE IF NOT EXISTS requests(scope TEXT PRIMARY KEY,payload TEXT,job_id TEXT);
  CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY,job_id TEXT,at INTEGER,actor TEXT,event TEXT);
  CREATE TABLE IF NOT EXISTS calls(lease TEXT PRIMARY KEY,job_id TEXT,project TEXT,started INTEGER,
- duration_ms INTEGER,tokens INTEGER,cost_micros INTEGER,source TEXT,reserved_tokens INTEGER,reserved_cost INTEGER);
+ settled INTEGER DEFAULT 0,duration_ms INTEGER,tokens INTEGER,cost_micros INTEGER,source TEXT,reserved_tokens INTEGER,reserved_cost INTEGER);
  CREATE INDEX IF NOT EXISTS by_window ON calls(project,started);
  CREATE INDEX IF NOT EXISTS by_job ON audit(job_id);
  CREATE TABLE IF NOT EXISTS releases(scope TEXT PRIMARY KEY,actor TEXT,expires INTEGER,state TEXT);
@@ -44,9 +44,9 @@ export function openStore(path) {
     get: (sql, ...values) => db.prepare(sql).get(...values),
     all: (sql, ...values) => db.prepare(sql).all(...values),
     run: (sql, ...values) => db.prepare(sql).run(...values),
-    tx(fn) {
+    tx(fn, write = true) {
       try {
-        db.exec("BEGIN IMMEDIATE");
+        db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN DEFERRED");
         const value = fn();
         db.exec("COMMIT");
         return value;

@@ -30,6 +30,16 @@ export class AgentBridge {
     );
     this.#client = client;
     this.#bindings = structuredClone(bindings);
+    const identities = new Map();
+    for (const group of Object.values(this.#bindings)) {
+      for (const binding of Object.values(group)) {
+        const key = realpathSync(binding.cwd).toLowerCase();
+        check(
+          !identities.has(key) || identities.get(key) === binding.workspace,
+        );
+        identities.set(key, binding.workspace);
+      }
+    }
     this.#identity = identity;
   }
   async #call(name, args, options) {
@@ -112,6 +122,13 @@ export class AgentBridge {
       );
       check(engine === "codex" || engine === "claude");
       await this.whoami();
+      if (write) {
+        const origin = git("remote", "get-url", "origin").replace(/\.git$/, "");
+        check(
+          origin === "https://github.com/" + task.repository ||
+            origin === "git@github.com:" + task.repository,
+        );
+      }
       const timeout_min = Math.floor(task.timeoutMs / 60000);
       check(!signal.aborted && timeout_min >= 1);
       const args = { cwd: b.cwd, prompt: b.prompt, timeout_min };
@@ -137,7 +154,8 @@ export class AgentBridge {
             /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*/,
           )?.[0]
         : undefined;
-      return { status: "ok", answer: response.answer, pr, ...stats };
+      const head = write ? git("rev-parse", "HEAD") : undefined;
+      return { status: "ok", answer: response.answer, pr, head, ...stats };
     } catch {
       // Un fallo de transporte tras enviar la solicitud puede ocultar un proceso vivo.
       if (dispatched) throw new Error("OUTCOME_UNKNOWN");

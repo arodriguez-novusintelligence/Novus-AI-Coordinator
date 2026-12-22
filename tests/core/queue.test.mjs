@@ -278,6 +278,7 @@ test("sin verificador o evidencia de PR no hay cierre satisfactorio", async (t) 
         ...task,
         kind: "change",
         repository: "example/sample",
+        author: "test-author",
         branch: "codex/task",
       },
     },
@@ -286,10 +287,110 @@ test("sin verificador o evidencia de PR no hay cierre satisfactorio", async (t) 
     [null, "blocked"],
     [() => true, "failed"],
   ]) {
-    const { q } = fixture(t, { verify }, p);
+    const { q } = fixture(t, { verify, inspectPR: async () => null }, p);
     const j = submit(q);
     update(q, j, "approve_job");
     await q.tick();
     assert.equal(lookup(q, j).status, status);
+  }
+});
+
+test("una parada confirmada cancela y una incierta requiere constancia humana", async (t) => {
+  const adapter = {
+    execute: ({ signal }) =>
+      new Promise((resolve) =>
+        signal.addEventListener("abort", () =>
+          resolve({ status: "cancelled", stopped: true }),
+        ),
+      ),
+  };
+  const { q } = fixture(t, { adapter });
+  const job = submit(q);
+  const running = q.tick();
+  update(q, job, "cancel_job", actor);
+  await running;
+  assert.equal(lookup(q, job).status, "cancelled");
+  const uncertain = fixture(t, {
+    adapter: {
+      execute: async () => {
+        throw Error("transport");
+      },
+    },
+  }).q;
+  const first = submit(uncertain);
+  await uncertain.tick();
+  const second = submit(uncertain, "b");
+  assert.deepEqual(await uncertain.tick(), []);
+  const input = {
+    project: "sample",
+    job_id: first.job_id,
+    idempotency_key: "resolve",
+    termination_evidence: "c".repeat(64),
+  };
+  assert.throws(() => uncertain.request(actor, "resolve_job", input), {
+    code: "FORBIDDEN",
+  });
+  assert.equal(
+    uncertain.request(reviewer, "resolve_job", input).status,
+    "cancelled",
+  );
+  await uncertain.tick();
+  assert.equal(lookup(uncertain, second).attempts, 1);
+});
+
+test("la dependencia ausente vence al terminar la ventana", async (t) => {
+  let now = 1;
+  const { q } = fixture(
+    t,
+    { now: () => now },
+    { ...project, tasks: { a: task, b: { ...task, dependencies: ["a"] } } },
+  );
+  const job = submit(q, "b");
+  now += project.windowMs;
+  await q.tick();
+  assert.equal(lookup(q, job).reason, "dependency_timeout");
+});
+
+test("una URL del agente no acredita el autor, la rama ni el commit", async (t) => {
+  const pr = "https://github.com/example/sample/pull/12";
+  const head = "a".repeat(40);
+  const change = {
+    ...task,
+    kind: "change",
+    repository: "example/sample",
+    branch: "codex/change",
+    author: "test-user",
+  };
+  const proof = {
+    url: pr,
+    headRefOid: head,
+    headRefName: change.branch,
+    author: { login: change.author },
+    state: "OPEN",
+    baseRefName: "main",
+    isCrossRepository: false,
+  };
+  for (const delta of [
+    { headRefName: "main" },
+    { author: { login: "other" } },
+    { headRefOid: "b".repeat(40) },
+    { isCrossRepository: true },
+    {},
+  ]) {
+    const { q } = fixture(
+      t,
+      {
+        adapter: { execute: async () => ({ status: "ok", pr, head }) },
+        inspectPR: async () => ({ ...proof, ...delta }),
+      },
+      { ...project, tasks: { a: change } },
+    );
+    const job = submit(q);
+    update(q, job, "approve_job");
+    await q.tick();
+    assert.equal(
+      lookup(q, job).status,
+      Object.keys(delta).length ? "failed" : "completed",
+    );
   }
 });
