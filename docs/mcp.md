@@ -51,6 +51,21 @@ Logs (JSON por stderr): solo códigos estables (`CoordinatorError`, `ERR_*` de N
 
 **No se exponen** `approve_job`, `revoke_job`, `resolve_job` ni la conciliación de publicaciones (ReleaseGuard). Por MCP actúa un modelo con la credencial de una persona; SECURITY.md exige aprobación humana verificable y que ninguna IA se autoapruebe. Las aprobaciones se harán por un canal con identidad humana verificada (pendiente de diseño con Codex).
 
+## Ciclo de vida de proyectos (contrato v2, #142 P1)
+
+Con una sección `lifecycle` en la configuración privada, el servidor expone además `create_project`, `register_project`, `plan_project` y `get_project_status` del contrato v2 (`contract/mcp-v2.mjs`). Cada una se traduce al núcleo `core/lifecycle.mjs`, y la respuesta se valida contra el contrato antes de entregarla.
+
+```json
+"lifecycle": { "owners": { "<proyecto>": ["<propietario-github>"] } }
+```
+
+- `owners` es la fuente de confianza de los propietarios de GitHub permitidos por proyecto; nunca sale de la petición.
+- Los grants de ciclo de vida solo se aceptan sobre proyectos de `lifecycle.owners`, y los del coordinador solo sobre `projects`.
+- `configure_project` no es una herramienta: con `plan_project`, permite completar el perfil (`profile`). Se exige porque la petición trae `profile`, nunca por un indicador del cliente.
+- Crear es una reserva lógica: no crea repositorios. Un 404 de GitHub se informa como `unconfirmed`, y registrar exige `exists`.
+- Planificar devuelve `needs_input` (con preguntas) o `pending_review`; nunca aprueba, ejecuta ni aprovisiona. Las respuestas llevan `execution_authorized: false`.
+- Una respuesta del núcleo que no cumple el contrato se devuelve como `INTERNAL`, sin datos parciales.
+
 ## Instalación local
 
 ```bash

@@ -167,6 +167,9 @@ test("reserva concurrente, migración aditiva, reintento tras reinicio y recuper
   assert.deepEqual(a, b);
   const version = await first.request(actor, "plan_project", plan);
   assert.equal(version.state, "needs_input");
+  // El resultado incluye las preguntas generadas por perfil y estimación incompletos.
+  assert.ok(version.questions.includes("Confirmar estimación de coste"));
+  assert.ok(version.questions.includes("Confirmar region"));
   first.close();
   second.close();
   const previous = n;

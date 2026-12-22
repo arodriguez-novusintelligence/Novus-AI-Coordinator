@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { CoordinatorError } from "../core/index.mjs";
 import { errorKind } from "./log.mjs";
+import { LIFECYCLE_TOOLS, registerLifecycleTools } from "./lifecycle-tools.mjs";
 
 export const CONTRACT_VERSION = "1.0.0";
 const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/);
@@ -88,19 +89,26 @@ const reply = (data, isError = false) => ({
 // Herramientas que el cliente puede usar en al menos un proyecto existente.
 // El catálogo no anuncia lo que se denegaría; la autorización por proyecto se sigue
 // comprobando en cada llamada (núcleo o list_tasks).
-export function allowedTools(actor, projects) {
-  const ops = new Set();
-  for (const [project, granted] of Object.entries(actor?.grants ?? {}))
-    if (Object.hasOwn(projects, project) && Array.isArray(granted)) for (const op of granted) ops.add(op);
-  return Object.keys(TOOLS).filter((name) => ops.has(name));
+export function allowedTools(actor, projects, lifecycleProjects = {}) {
+  const ops = new Set(),
+    lc = new Set();
+  for (const [project, granted] of Object.entries(actor?.grants ?? {})) {
+    if (!Array.isArray(granted)) continue;
+    if (Object.hasOwn(projects, project)) for (const op of granted) ops.add(op);
+    if (Object.hasOwn(lifecycleProjects, project)) for (const op of granted) lc.add(op);
+  }
+  return [...Object.keys(TOOLS).filter((name) => ops.has(name)), ...LIFECYCLE_TOOLS.filter((name) => lc.has(name))];
 }
 
-export function buildMcpServer({ actor, core, projects, log = () => {} }) {
+export function buildMcpServer({ actor, core, projects, lifecycle = null, lifecycleProjects = {}, log = () => {} }) {
   const server = new McpServer(
     { name: "novus-ai-coordinator", version: CONTRACT_VERSION },
     { capabilities: { tools: {} } },
   );
-  for (const name of allowedTools(actor, projects)) {
+  // Las herramientas de ciclo de vida solo se anuncian si el servidor tiene el núcleo configurado.
+  const names = allowedTools(actor, projects, lifecycle ? lifecycleProjects : {});
+  registerLifecycleTools(server, { actor, lifecycle, names: names.filter((n) => LIFECYCLE_TOOLS.includes(n)), log });
+  for (const name of names.filter((n) => Object.hasOwn(TOOLS, n))) {
     const spec = TOOLS[name];
     server.registerTool(
       name,
