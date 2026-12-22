@@ -33,20 +33,15 @@ export const object = (v) =>
 export function keys(value, allowed) {
   check(object(value) && Object.keys(value).every((k) => allowed.includes(k)));
 }
+export function canonical(data) {
+  return JSON.stringify(data, (_, v) =>
+    object(v)
+      ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]))
+      : v,
+  );
+}
 export function digest(data) {
-  return createHash("sha256")
-    .update(
-      JSON.stringify(data, (_, v) =>
-        object(v)
-          ? Object.fromEntries(
-              Object.keys(v)
-                .sort()
-                .map((k) => [k, v[k]]),
-            )
-          : v,
-      ),
-    )
-    .digest("hex");
+  return createHash("sha256").update(canonical(data)).digest("hex");
 }
 
 export function classify(task) {
