@@ -43,6 +43,8 @@ Mismos nombres y campos que las operaciones del núcleo. Esquemas estrictos: cua
 
 Errores: `isError: true` con `{"error": "<CODIGO>"}` (códigos estables de `CoordinatorError`; cualquier fallo interno es `INTERNAL` sin detalle).
 
+Logs (JSON por stderr): solo códigos estables (`CoordinatorError`, `ERR_*` de Node o la clase del error). Nunca se registra el mensaje de un error interno, porque puede contener datos de la petición o de la configuración.
+
 **No se exponen** `approve_job`, `revoke_job`, `resolve_job` ni la conciliación de publicaciones (ReleaseGuard). Por MCP actúa un modelo con la credencial de una persona; SECURITY.md exige aprobación humana verificable y que ninguna IA se autoapruebe. Las aprobaciones se harán por un canal con identidad humana verificada (pendiente de diseño con Codex).
 
 ## Instalación local

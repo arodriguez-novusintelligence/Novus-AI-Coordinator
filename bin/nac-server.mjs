@@ -5,7 +5,8 @@
 // El servidor solo registra y consulta trabajos; la ejecución la hace el worker del núcleo
 // con el mismo dbPath (ver docs/core.md).
 import { Coordinator } from "../core/index.mjs";
-import { loadConfig } from "../server/config.mjs";
+import { loadConfig, ConfigError } from "../server/config.mjs";
+import { errorKind } from "../server/log.mjs";
 import { createAuthenticator, newToken } from "../server/auth.mjs";
 import { createHttpServer } from "../server/http.mjs";
 
@@ -23,7 +24,8 @@ let config;
 try {
   config = loadConfig(process.env.NAC_CONFIG);
 } catch (e) {
-  log({ event: "config_error", error: e.message });
+  // Los mensajes de ConfigError son propios y no incluyen valores; el resto (p. ej. JSON.parse) puede citar el fichero.
+  log({ event: "config_error", error: e instanceof ConfigError ? e.message : errorKind(e) });
   process.exit(1);
 }
 

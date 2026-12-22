@@ -6,6 +6,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { CoordinatorError } from "../core/index.mjs";
+import { errorKind } from "./log.mjs";
 
 export const CONTRACT_VERSION = "1.0.0";
 const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/);
@@ -111,7 +112,7 @@ export function buildMcpServer({ actor, core, projects, log = () => {} }) {
           return reply(out);
         } catch (e) {
           const code = e instanceof CoordinatorError ? e.code : "INTERNAL";
-          log({ event: "tool", actor: actor.id, tool: name, ok: false, code, ...(code === "INTERNAL" ? { error: String(e?.message ?? e).slice(0, 200) } : {}) });
+          log({ event: "tool", actor: actor.id, tool: name, ok: false, code, ...(code === "INTERNAL" ? { error: errorKind(e) } : {}) });
           return reply({ error: code }, true);
         }
       },
