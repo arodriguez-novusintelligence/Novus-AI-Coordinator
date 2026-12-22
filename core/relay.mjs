@@ -38,6 +38,7 @@ export class Relay {
         "abort",
         () => {
           if (this.#current?.offer.ticket === ticket) {
+            clearTimeout(this.#current.timeout);
             this.#current = null;
             reject(new Error("STOP"));
           }
@@ -93,15 +94,48 @@ export class Relay {
     // tick reserva e inicia el adaptador de forma síncrona antes de su primer await.
     return this.#current?.offer ?? null;
   }
-  finish({ ticket, status, tokens, cost_micros }) {
+  finish({ ticket, status, tokens, cost_micros, evidence }) {
     check(
       this.#current &&
         ticket === this.#current.offer.ticket &&
+        !this.#current.pending &&
         ["ok", "blocked", "failed"].includes(status),
     );
     const current = this.#current;
+    if (status === "ok") {
+      check(typeof evidence === "string" && /^[a-f0-9]{64}$/.test(evidence));
+      current.pending = { status, tokens, cost_micros, evidence };
+      current.timeout = setTimeout(
+        () => {
+          if (this.#current !== current) return;
+          this.#current = null;
+          current.resolve({ status: "failed", tokens, cost_micros });
+        },
+        Math.max(0, current.offer.deadline - Date.now() - 1000),
+      );
+      current.timeout.unref();
+      return;
+    }
     this.#current = null;
     current.resolve({ status, tokens, cost_micros });
+  }
+  #verified = new WeakSet();
+  attest(job_id, evidence) {
+    const c = this.#current;
+    check(
+      c?.pending &&
+        c.offer.job_id === job_id &&
+        c.pending.evidence === evidence &&
+        Date.now() < c.offer.deadline,
+    );
+    clearTimeout(c.timeout);
+    this.#verified.add(c.pending);
+    this.#current = null;
+    c.resolve(c.pending);
+    return { job_id, attested: true };
+  }
+  verified(result) {
+    return this.#verified.delete(result);
   }
 }
 

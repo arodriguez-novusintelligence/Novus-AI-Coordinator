@@ -78,7 +78,7 @@ test("doble de worker, cola SQLite y entrega única", async (t) => {
   };
   const core = new Coordinator({
     adapter: relay,
-    verify: () => true,
+    verify: ({ result }) => relay.verified(result),
     dbPath: ":memory:",
     projects: {
       demo: {
@@ -109,7 +109,18 @@ test("doble de worker, cola SQLite y entrega única", async (t) => {
   const { ticket } = relay.poll(core);
   assert.equal(relay.poll(core), null);
   assert.throws(() => relay.finish({ ticket: "other", status: "ok" }));
-  relay.finish({ ticket, status: "ok" });
+  assert.throws(() => relay.finish({ ticket, status: "ok" }));
+  const evidence = "a".repeat(64);
+  relay.finish({ ticket, status: "ok", evidence });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    core.request(actor, "get_job", { project: "demo", job_id }).status,
+    "running",
+  );
+  assert.equal(relay.verified({ status: "ok", evidence }), false);
+  assert.throws(() => relay.attest(job_id, "b".repeat(64)));
+  relay.attest(job_id, evidence);
+  assert.throws(() => relay.attest(job_id, evidence));
   assert.throws(() => relay.finish({ ticket, status: "ok" }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(

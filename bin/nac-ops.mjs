@@ -1,3 +1,4 @@
+import { control, limiter } from "../core/presence.mjs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { Coordinator } from "../core/index.mjs";
@@ -20,16 +21,23 @@ const core = new Coordinator({
   ...cfg,
   concurrency: 1,
   adapter: relay,
-  verify: ({ result }) => result.status === "ok",
+  verify: ({ result }) => relay.verified(result),
 });
 const db = new DatabaseSync(cfg.dbPath, { readOnly: true });
 const authenticate = createAuthenticator(cfg);
 const host = new URL(cfg.http.publicUrl).host;
 const hash = process.env.NAC_WORKER_HASH;
 check(/^[a-f0-9]{64}$/.test(hash));
-let controls = 0,
-  count = 0,
-  start = Date.now();
+const allowStatus = limiter();
+const pin = process.env.NAC_TOUCH_PUBLIC;
+const actorId = process.env.NAC_TOUCH_ACTOR;
+const bindings = JSON.parse(process.env.NAC_TOUCH_BINDINGS ?? "{}");
+const enabled =
+  process.env.NAC_CONTROL_ENABLED === "1" &&
+  pin &&
+  actorId &&
+  p.approvers.includes(actorId) &&
+  !cfg.clients.some((c) => c.id === actorId);
 const server = createServer(async (req, res) => {
   const send = (status, value = {}) => {
     res.writeHead(status, {
@@ -45,30 +53,41 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== "https://" + host)
     )
       return send(403);
-    if (Date.now() - start > 60000) {
-      start = Date.now();
-      count = 0;
-      controls = 0;
-    }
     if (req.url === "/ops/control") {
-      const actor = await authenticate(req.headers.authorization);
-      if (!actor?.human) return send(403);
-      if (++controls > 60) return send(429);
+      if (!enabled) return send(404);
+      if (
+        req.headers.authorization !== undefined ||
+        req.headers.cookie !== undefined ||
+        req.headers.origin !== undefined
+      )
+        return send(403);
       let raw = "";
       req.setEncoding("utf8");
       for await (const part of req) {
         raw += part;
         check(raw.length <= 2048);
       }
-      const { operation, job_id, idempotency_key } = JSON.parse(raw);
-      check(["approve_job", "revoke_job"].includes(operation));
-      return send(
-        200,
-        core.request(actor, operation, { project, job_id, idempotency_key }),
-      );
+      try {
+        return send(
+          200,
+          control({
+            data: JSON.parse(raw),
+            core,
+            db,
+            relay,
+            host,
+            project,
+            policy: p,
+            pin,
+            bindings,
+            actorId,
+          }),
+        );
+      } catch {
+        return send(403);
+      }
     }
     if (req.url === "/ops/status") {
-      if (++count > 60) return send(429);
       const actor = await authenticate(req.headers.authorization);
       if (
         !actor ||
@@ -77,6 +96,7 @@ const server = createServer(async (req, res) => {
         )
       )
         return send(401);
+      if (!allowStatus(actor)) return send(429);
       const rows = db
         .prepare(
           "SELECT tokens,cost_micros FROM calls WHERE project=? AND (started>=? OR settled=0)",
@@ -103,8 +123,12 @@ const server = createServer(async (req, res) => {
       check(raw.length <= 16384);
     }
     const data = JSON.parse(raw);
-    if (data.op === "poll")
-      return send(200, { offer: relay.poll(core, data.github) });
+    if (data.op === "poll") {
+      const offer = relay.poll(core, data.github);
+      return send(200, {
+        offer: offer ? { ...offer, binding: bindings[offer.task_id] } : null,
+      });
+    }
     check(data.op === "finish");
     relay.finish(data);
     send(200);
