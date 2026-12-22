@@ -26,7 +26,7 @@ func review(_ input: Data) -> (Data, String) {
           let op = fields[3] as? String, ["approve_job","revoke_job","attest_review"].contains(op),
           let job = fields[4] as? String, let taskID = fields[5] as? String,
           let at = fields[8] as? Int64,
-          abs(Date().timeIntervalSince1970 - Double(at)/1000) <= 60,
+          (-5...60).contains(Date().timeIntervalSince1970 - Double(at)/1000),
           let revision = fields[9] as? String, let evidence = fields[10] as? String,
           fields[6] as? String == fingerprint(parts[2]),
           fields[7] as? String == fingerprint(parts[1]),
@@ -45,7 +45,7 @@ func review(_ input: Data) -> (Data, String) {
               value.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }) else { fail() }
     }
     guard !parts[1].unicodeScalars.contains(where: {
-        $0.properties.generalCategory == .format || $0.properties.generalCategory == .control
+        [.format, .control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
     }) else { fail() }
     return (data, """
     \(op) · \(host)
@@ -104,7 +104,8 @@ if args.count == 2 && args[1] == "enroll" {
 }
 
 guard args.count == 2, args[1] == "sign" else { fail() }
-let (data, summary) = review(FileHandle.standardInput.readData(ofLength: 131073))
+let input = FileHandle.standardInput.readData(ofLength: 131073)
+let (data, summary) = review(input)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let alert = NSAlert()
@@ -137,6 +138,7 @@ guard SecItemCopyMatching(query as CFDictionary, &ref) == errSecSuccess,
       let value = ref, CFGetTypeID(value) == SecKeyGetTypeID() else { fail() }
 let key = value as! SecKey
 guard let signature = SecKeyCreateSignature(key,.ecdsaSignatureMessageX962SHA256,data as CFData,nil) else { fail() }
+_ = review(input)
 print((signature as Data).base64EncodedString())
 
 #endif

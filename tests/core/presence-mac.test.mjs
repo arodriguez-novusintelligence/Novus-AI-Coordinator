@@ -36,6 +36,9 @@ test("el diálogo verifica mensaje y plantilla sin abrir el Llavero", {
   assert.equal(validate({...data, revision: "b".repeat(40)}), 1);
   assert.equal(validate({...data, policy: digest("other")}), 1);
   assert.equal(validate(data, {...b, prompt: "otro"}), 1);
+  assert.equal(validate({...data, at: Date.now() + 30000}), 1);
+  const hidden = {...b, prompt: "otro\u2028texto"};
+  assert.equal(validate({...data, binding: digest(hidden)}, hidden), 1);
   const other = {...b, branch: "codex/other"};
   assert.equal(validate({...data, binding: digest(other)}, other), 1);
 });
