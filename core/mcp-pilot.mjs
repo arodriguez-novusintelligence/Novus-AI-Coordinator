@@ -1,5 +1,6 @@
 // Ejecución explícita con coste potencial. Las pruebas automáticas no invocan motores.
 import assert from "node:assert/strict";
+import { request } from "node:http";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -113,8 +114,30 @@ try {
     http.once("error", reject).listen(0, "127.0.0.1", resolve),
   );
   const host = "127.0.0.1:" + http.address().port;
+  // El puerto 0 se resuelve al escuchar. Sustituimos el único Host de prueba
+  // por el loopback exacto antes de conectar clientes, sin comodines.
+  assert.ok(!Object.isFrozen(config.http.allowedHosts));
   config.http.allowedHosts[0] = host;
   const url = new URL("http://" + host + "/mcp");
+  const forbiddenHost = await new Promise((resolve, reject) => {
+    const req = request(
+      url,
+      { method: "POST", headers: { Host: "invalid.example" } },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(forbiddenHost, 403);
+  const invalid = await fetch(url, {
+    method: "POST",
+    headers: { authorization: "Bearer " + newToken().token },
+  });
+  assert.equal(invalid.status, 401);
+  await invalid.body?.cancel();
   const unauthorized = await fetch(url, { method: "POST" });
   assert.equal(unauthorized.status, 401);
   await unauthorized.body?.cancel();
@@ -189,7 +212,6 @@ try {
       engine,
       tools: tools.length,
       status: final.status,
-      reason: final.reason,
       attempts: final.attempts,
       events: events.map((e) => e.event),
       usage,
