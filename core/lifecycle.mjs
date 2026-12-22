@@ -7,6 +7,7 @@ import {
   digest,
   CoordinatorError,
   positive,
+  object,
 } from "./policy.mjs";
 import { inspectRepository, repositoryId } from "./lifecycle-git.mjs";
 
@@ -60,6 +61,7 @@ function planOf(input, profile) {
     ...envelope,
     "idempotency_key",
     "expected_version",
+    "profile",
     "scope",
     "acceptance",
     "architecture",
@@ -110,6 +112,17 @@ function planOf(input, profile) {
     questions: [...new Set(questions)],
     tasks: dag(input.tasks),
   };
+}
+const fields = ["stack", "account_ref", "region", "budget_usd_micros"];
+function clarify(profile, patch) {
+  keys(patch, fields);
+  const changed = Object.keys(patch);
+  check(
+    changed.length > 0 &&
+      changed.every((k) => profile[k] === null && patch[k] != null),
+  );
+  const { owner, policy, ...values } = profile;
+  return metadata({ ...values, ...patch, dry_run: false });
 }
 function metadata(input) {
   keys(input, [
@@ -165,7 +178,19 @@ export class Lifecycle {
   #owners;
   #probe;
   constructor({ dbPath, owners, probe = inspectRepository }) {
-    this.#owners = structuredClone(owners);
+    check(object(owners));
+    this.#owners = Object.create(null);
+    for (const [project, allowed] of Object.entries(owners)) {
+      check(
+        identifier(project) && Array.isArray(allowed) && allowed.length > 0,
+      );
+      this.#owners[project] = Array.from(allowed, (owner) => {
+        check(
+          typeof owner === "string" && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(owner),
+        );
+        return owner.toLowerCase();
+      });
+    }
     this.#probe = probe;
     const s = (this.#s = openStore(dbPath));
     try {
@@ -239,14 +264,22 @@ export class Lifecycle {
     check(identifier(input.idempotency_key));
     const actorId = actor.id;
     const scope = digest([actorId, project, operation, input.idempotency_key]);
-    const payload = digest(input);
+    const registration =
+      operation === "plan_project" ? null : structuredClone(metadata(input));
+    const payload = registration
+      ? digest({ profile: registration, dry_run: input.dry_run })
+      : digest(input);
+    const legacy = digest(input);
     const replay = () => {
       const prev = s.get(
         "SELECT payload,result FROM lc_events_v1 WHERE scope=?",
         scope,
       );
       if (prev) {
-        check(prev.payload === payload, "IDEMPOTENCY_MISMATCH");
+        check(
+          prev.payload === payload || prev.payload === legacy,
+          "IDEMPOTENCY_MISMATCH",
+        );
         return JSON.parse(prev.result);
       }
     };
@@ -267,12 +300,16 @@ export class Lifecycle {
       return s.tx(() => {
         const current = row();
         check(current, "NOT_FOUND");
-        const profile = JSON.parse(current.metadata);
+        let profile = JSON.parse(current.metadata);
         this.#allow(project, profile.owner);
-        const plan = planOf(input, profile);
+        const patch = Object.hasOwn(input, "profile");
+        if (patch)
+          check(granted(actor, project, "configure_project"), "FORBIDDEN");
         const prior = replay();
         if (prior) return prior;
         check(current.revision === input.expected_version, "STALE_PLAN");
+        if (patch) profile = clarify(profile, input.profile);
+        const plan = planOf(input, profile);
         const revision = current.revision + 1;
         const hash = digest({ project, profile, revision, plan });
         const state = plan.questions.length ? "needs_input" : "pending_review";
@@ -281,17 +318,18 @@ export class Lifecycle {
           project,
           revision,
           hash,
-          JSON.stringify(plan),
+          JSON.stringify({ ...plan, profile }),
         );
         s.run(
-          "UPDATE lc_projects_v1 SET revision=?,state=? WHERE project=?",
+          "UPDATE lc_projects_v1 SET revision=?,state=?,metadata=? WHERE project=?",
           revision,
           state,
+          JSON.stringify(profile),
           project,
         );
         return persist({ ...summary({ ...current, revision, state }), hash });
       });
-    const profile = structuredClone(metadata(input));
+    const profile = registration;
     const { owner, repository } = profile;
     this.#allow(project, owner);
     const dry = input.dry_run;

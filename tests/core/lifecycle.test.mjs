@@ -247,3 +247,107 @@ test("plan versionado, DAG, presupuesto, rechazo de aprobación externa y edici�
     "Inventario actualizado",
   );
 });
+test("normaliza el perfil y los nombres para reintentos, valida owners al construir", async (t) => {
+  for (const invalid of [
+    null,
+    undefined,
+    [],
+    { alpha: "org" },
+    { alpha: [] },
+    { alpha: ["bad/org"] },
+    { alpha: [42] },
+  ])
+    assert.throws(
+      () => new Lifecycle({ dbPath: ":memory:", owners: invalid }),
+      { code: "INVALID_INPUT" },
+    );
+  let n = 0;
+  const call = f(t, {
+    owners: { alpha: ["ExAmPle"] },
+    probe: async () => {
+      n++;
+      return "absent";
+    },
+  });
+  const initial = await call("create_project", create);
+  assert.deepEqual(
+    await call("create_project", {
+      ...create,
+      repository: "EXAMPLE/site",
+      stack: null,
+      region: null,
+      account_ref: null,
+      budget_usd_micros: null,
+    }),
+    initial,
+  );
+  assert.equal(n, 1);
+  await assert.rejects(call("create_project", { ...create, dry_run: true }), {
+    code: "IDEMPOTENCY_MISMATCH",
+  });
+});
+test("aclaraciones autorizadas, atómicas y conservadas por versión", async (t) => {
+  const call = f(t);
+  const admin = {
+    ...actor,
+    grants: { alpha: [...lifecycleOperations, "configure_project"] },
+  };
+  await call("create_project", { ...create, budget_usd_micros: 500 });
+  const original = await call("plan_project", plan);
+  assert.equal(original.state, "needs_input");
+  const next = {
+    ...plan,
+    expected_version: 1,
+    idempotency_key: "p2",
+    profile: { stack: ["node"], account_ref: "dev", region: "local" },
+    estimate: { min_usd_micros: 0, max_usd_micros: 500 },
+  };
+  await assert.rejects(call("plan_project", next), { code: "FORBIDDEN" });
+  for (const profile of [
+    {},
+    { owner: "other" },
+    { region: null },
+    { environment: "PROD" },
+    { repository: "example/site" },
+    { budget_usd_micros: 501 },
+  ])
+    await assert.rejects(call("plan_project", { ...next, profile }, admin), {
+      code: "INVALID_INPUT",
+    });
+  await assert.rejects(
+    call(
+      "plan_project",
+      { ...next, estimate: { min_usd_micros: 0, max_usd_micros: 501 } },
+      admin,
+    ),
+    { code: "BUDGET_EXCEEDED" },
+  );
+  assert.equal((await call("get_project_status", base)).profile.region, null);
+  const saved = await call("plan_project", next, admin);
+  assert.equal(saved.state, "pending_review");
+  assert.deepEqual(await call("plan_project", next, admin), saved);
+  await assert.rejects(call("plan_project", next), { code: "FORBIDDEN" });
+  assert.equal(
+    (await call("get_project_status", { ...base, plan_version: 1 })).plan
+      .profile.region,
+    null,
+  );
+  assert.equal(
+    (await call("get_project_status", { ...base, plan_version: 2 })).plan
+      .profile.region,
+    "local",
+  );
+  await assert.rejects(
+    call(
+      "plan_project",
+      {
+        ...next,
+        idempotency_key: "p3",
+        expected_version: 2,
+        profile: { region: "other" },
+      },
+      admin,
+    ),
+    { code: "INVALID_INPUT" },
+  );
+});
