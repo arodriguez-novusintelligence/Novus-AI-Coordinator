@@ -304,7 +304,7 @@ export class Coordinator {
           continue;
         }
         if (deps.some((d) => d !== "completed")) {
-          if (now - j.created >= p.windowMs)
+          if (now - j.created >= (p.dependencyTimeoutMs ?? p.windowMs))
             this.#change(j.job_id, "blocked", "dependency_timeout");
           continue;
         }
@@ -434,7 +434,7 @@ export class Coordinator {
           check(
             pr?.url === url &&
               pr.state === "OPEN" &&
-              pr.baseRefName === "main" &&
+              pr.baseRefName === (t.base ?? "main") &&
               pr.headRefName === t.branch &&
               pr.author?.login === t.author &&
               pr.isCrossRepository === false &&
@@ -487,6 +487,11 @@ export class Coordinator {
         result.stopped === true
       )
         set("cancelled", "cancelled");
+      else if (
+        result?.stopped === true &&
+        (controller.signal.aborted || now >= current.expires)
+      )
+        set("failed", "timeout");
       else if (!result || controller.signal.aborted || now >= current.expires)
         set("blocked", "outcome_unknown");
       else if (current.status === "cancelling") set("cancelled", "cancelled");

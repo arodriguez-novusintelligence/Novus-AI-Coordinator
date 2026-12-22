@@ -394,3 +394,23 @@ test("una URL del agente no acredita el autor, la rama ni el commit", async (t) 
     );
   }
 });
+
+test("una parada por timeout confirmada libera la plaza sin marcar éxito", async (t) => {
+  const adapter = {
+    execute: ({ signal }) =>
+      new Promise((resolve) =>
+        signal.addEventListener("abort", () =>
+          resolve({ status: "cancelled", stopped: true }),
+        ),
+      ),
+  };
+  const { q } = fixture(
+    t,
+    { adapter },
+    { ...project, tasks: { a: { ...task, timeoutMs: 20 } } },
+  );
+  const job = submit(q);
+  await q.tick();
+  assert.equal(lookup(q, job).status, "failed");
+  assert.equal(lookup(q, job).reason, "timeout");
+});

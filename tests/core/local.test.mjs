@@ -67,3 +67,31 @@ test("la cola SQLite solo sustituye una espera anterior, incluso si se activa en
     1,
   );
 });
+
+test("al reabrir el esquema previo se restauran las reservas con prudencia", async (t) => {
+  const { openStore } = await import("../../core/store.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "nac-state-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "test.db");
+  const previous = openStore(path);
+  previous.db.exec(
+    "ALTER TABLE calls DROP COLUMN settled; PRAGMA user_version=0",
+  );
+  previous.db.exec(
+    "INSERT INTO calls(lease,duration_ms) VALUES('finished',10),('unknown',NULL)",
+  );
+  previous.db.close();
+  const current = openStore(path);
+  assert.equal(current.get("PRAGMA user_version").user_version, 1);
+  assert.equal(
+    current.get("SELECT settled FROM calls WHERE lease='finished'").settled,
+    1,
+  );
+  assert.equal(
+    current.get("SELECT settled FROM calls WHERE lease='unknown'").settled,
+    0,
+  );
+  current.db.exec("PRAGMA user_version=2");
+  current.db.close();
+  assert.throws(() => openStore(path), { code: "SCHEMA_VERSION" });
+});

@@ -85,6 +85,7 @@ export function validate(projects) {
       "maxTokens",
       "maxCostMicros",
       "maxPending",
+      "dependencyTimeoutMs",
     ]);
     check(
       positive(p.windowMs) && positive(p.maxCalls) && positive(p.maxPending),
@@ -94,6 +95,7 @@ export function validate(projects) {
         p.approvers.every(identifier) &&
         object(p.tasks),
     );
+    if ("dependencyTimeoutMs" in p) check(positive(p.dependencyTimeoutMs));
     for (const key of ["maxTokens", "maxCostMicros"])
       if (key in p) check(positive(p[key]));
     const visited = new Set();
@@ -117,6 +119,7 @@ export function validate(projects) {
         "repository",
         "branch",
         "author",
+        "base",
       ]);
       check(
         ["review", "change"].includes(t.kind) &&
@@ -145,6 +148,12 @@ export function validate(projects) {
           ),
       );
       check(Array.isArray(t.dependencies) && t.dependencies.length <= 32);
+      if ("base" in t)
+        check(
+          typeof t.base === "string" &&
+            t.base.split("/").every(identifier) &&
+            t.base !== t.branch,
+        );
       if (t.kind === "change")
         check(
           identifier(t.author) &&

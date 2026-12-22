@@ -22,6 +22,10 @@ export function openStore(path) {
     );
   }
   const db = new DatabaseSync(path);
+  if (db.prepare("PRAGMA user_version").get().user_version > 1) {
+    db.close();
+    throw new CoordinatorError("SCHEMA_VERSION");
+  }
   db.exec(`
  PRAGMA busy_timeout=3000;
  PRAGMA journal_mode=WAL;
@@ -39,6 +43,23 @@ export function openStore(path) {
  CREATE TABLE IF NOT EXISTS releases(scope TEXT PRIMARY KEY,actor TEXT,expires INTEGER,state TEXT);
  CREATE TABLE IF NOT EXISTS release_log(seq INTEGER PRIMARY KEY,scope TEXT,at INTEGER,actor TEXT,event TEXT);
  `);
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    if (
+      !db
+        .prepare("PRAGMA table_info(calls)")
+        .all()
+        .some((c) => c.name === "settled")
+    ) {
+      db.exec("ALTER TABLE calls ADD COLUMN settled INTEGER DEFAULT 0");
+      db.exec(`UPDATE calls SET settled=1 WHERE duration_ms IS NOT NULL AND NOT EXISTS
+      (SELECT 1 FROM jobs WHERE jobs.lease=calls.lease AND reason='outcome_unknown')`);
+    }
+    db.exec("PRAGMA user_version=1; COMMIT");
+  } catch {
+    db.close();
+    throw new CoordinatorError("SCHEMA_VERSION");
+  }
   return {
     db,
     get: (sql, ...values) => db.prepare(sql).get(...values),
