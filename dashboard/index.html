@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Novus · Coordinación DEV</title>
+  <link rel="stylesheet" href="/panel.css" />
+  <main>
+    <header>
+      <strong>Novus Intelligence</strong><span>DEV</span
+      ><button disabled id="login">Iniciar sesión</button>
+    </header>
+    <h1>Coordinación</h1>
+    <p id="message" role="status">
+      Accede con tu cuenta de desarrollo para consultar la actividad.
+    </p>
+    <div id="data" hidden>
+      <section id="cards"></section>
+      <h2>GitHub</h2>
+      <p id="sync"></p>
+      <div id="pulls"></div>
+      <h2>Revisiones configuradas</h2>
+      <p id="tasks"></p>
+      <h2>Trabajos recientes</h2>
+      <div id="jobs"></div>
+    </div>
+  </main>
+  <script type="module" src="/panel.js"></script>
+</html>
