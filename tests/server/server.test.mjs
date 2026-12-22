@@ -118,7 +118,7 @@ test("sin credencial o con credencial inválida responde 401 con desafío OAuth"
   for (const headers of [{}, { authorization: "Bearer nac_invalido_aaaaaaaaaaaaaaaaaaaa" }, { authorization: "Basic abc" }]) {
     const r = await raw(headers);
     assert.equal(r.status, 401);
-    assert.match(r.headers.get("www-authenticate"), /resource_metadata="https:\/\/nac\.example\.test\/\.well-known\/oauth-protected-resource"/);
+    assert.match(r.headers.get("www-authenticate"), /resource_metadata="https:\/\/nac\.example\.test\/\.well-known\/oauth-protected-resource\/mcp"/);
   }
 });
 
@@ -225,9 +225,11 @@ test("protecciones HTTP: Host, Origin, método, ruta, tamaño y JSON", async (t)
   assert.equal((await raw(auth, "{no es json")).status, 400);
   assert.equal((await raw(auth, JSON.stringify({ relleno: "x".repeat(70000) }))).status, 413);
   assert.equal((await fetch(`http://127.0.0.1:${port}/otra`)).status, 404);
-  const meta = await (await fetch(`http://127.0.0.1:${port}/.well-known/oauth-protected-resource`)).json();
-  assert.equal(meta.resource, "https://nac.example.test/mcp");
-  assert.deepEqual(meta.authorization_servers, [ISSUER]);
+  for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+    const meta = await (await fetch(`http://127.0.0.1:${port}${path}`)).json();
+    assert.equal(meta.resource, "https://nac.example.test/mcp");
+    assert.deepEqual(meta.authorization_servers, [ISSUER]);
+  }
 });
 
 test("rate limit por actor", async (t) => {

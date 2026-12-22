@@ -17,7 +17,7 @@ Parte A del issue #131. El servidor expone el núcleo (`core/`, ver [core.md](co
 - Streamable HTTP **sin sesión**: `POST /mcp`, respuestas JSON. `GET`/`DELETE` devuelven 405. No hay SSE ni estado en memoria entre peticiones; el estado vive en SQLite del núcleo.
 - Escucha en `127.0.0.1` por defecto. Un host no loopback exige `allowNonLoopback: true` y debe publicarse tras un proxy o túnel con TLS.
 - Controles, en este orden: `Host` en allowlist (anti DNS rebinding) → ruta/método → `Origin` en allowlist si viene → autenticación (con bloqueo por IP tras fallos) → rate limit por cliente → cuerpo ≤ `maxBodyBytes` → JSON válido → esquema estricto de la herramienta.
-- `GET /healthz` sin autenticación (solo `{ok:true}`). `GET /.well-known/oauth-protected-resource` (RFC 9728) si hay bloque `oauth`.
+- `GET /healthz` sin autenticación (solo `{ok:true}`). Metadata RFC 9728 en `GET /.well-known/oauth-protected-resource/mcp` (la que anuncia el 401) y en la raíz `/.well-known/oauth-protected-resource`, si hay bloque `oauth`.
 
 ## Autenticación y autorización
 
@@ -81,6 +81,7 @@ ChatGPT se conecta a servidores MCP remotos por HTTPS público y no a `localhost
 1. **URL HTTPS pública** delante del servidor: túnel saliente (p. ej. Cloudflare Tunnel) o proxy con TLS. El ordenador local no debe abrir puertos. Añadir el dominio a `allowedHosts` y fijar `publicUrl`.
 2. **Servidor de autorización OAuth** que emita JWT con `aud` = `https://<dominio>/mcp` y el `scope` configurado, y que soporte el flujo de registro de cliente que exija ChatGPT. Hay que verificarlo en la documentación vigente de ChatGPT antes de elegir proveedor. El servidor MCP ya publica la metadata RFC 9728 y valida los JWT.
 3. Un cliente `oauth` en la config con el `sub` de la persona y permisos mínimos (lectura primero).
+   Añadir `https://chatgpt.com` a `http.allowedOrigins`: si ChatGPT envía la cabecera `Origin`, el servidor la rechaza con 403 cuando no está en la lista, y ChatGPT solo muestra "error de conexión".
 4. Validar desde ChatGPT: listar herramientas, `list_projects` y un `FORBIDDEN` esperado. Hasta entonces la compatibilidad con ChatGPT **no se afirma**.
 
 No exponer nunca el servidor sin autenticación ni publicar el puerto local directamente.

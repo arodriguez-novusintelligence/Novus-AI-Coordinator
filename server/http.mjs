@@ -57,7 +57,10 @@ export function createHttpServer({ config, core, authenticate, log = () => {}, n
   const { http } = config;
   const perActor = windowLimiter(http.rateLimit, now);
   const authFailures = windowLimiter(http.authFailureLimit, now);
-  const metadataUrl = http.publicUrl ? new URL("/.well-known/oauth-protected-resource", http.publicUrl).href : null;
+  // RFC 9728 §3.1: para el recurso https://host/mcp la metadata vive en
+// /.well-known/oauth-protected-resource/mcp; se sirve también en la raíz por compatibilidad.
+  const METADATA_PATHS = new Set(["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]);
+  const metadataUrl = http.publicUrl ? new URL("/.well-known/oauth-protected-resource/mcp", http.publicUrl).href : null;
   const challenge = `Bearer realm="nac"${metadataUrl && config.oauth ? `, resource_metadata="${metadataUrl}"` : ""}`;
 
   const server = createServer(async (req, res) => {
@@ -67,7 +70,7 @@ export function createHttpServer({ config, core, authenticate, log = () => {}, n
       const path = new URL(req.url ?? "/", "http://local").pathname;
 
       if (req.method === "GET" && path === "/healthz") return send(res, 200, { ok: true });
-      if (req.method === "GET" && path === "/.well-known/oauth-protected-resource" && config.oauth)
+      if (req.method === "GET" && METADATA_PATHS.has(path) && config.oauth)
         return send(res, 200, {
           resource: new URL("/mcp", http.publicUrl).href,
           authorization_servers: config.oauth.authorizationServers,
