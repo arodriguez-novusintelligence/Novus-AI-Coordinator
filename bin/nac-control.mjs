@@ -1,6 +1,7 @@
 // Interfaz local del operador. El worker no lee la credencial humana.
 import { readFileSync, statSync, writeFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { presencePath } from "../core/presence-path.mjs";
 import { message } from "../core/presence.mjs";
 import { execFileSync } from "node:child_process";
 import { canonical, digest, check } from "../core/policy.mjs";
@@ -105,7 +106,7 @@ if (action === "submit") {
     at: Date.now(),
     evidence,
   };
-  const signature = execFileSync("/usr/local/libexec/nac-presence", ["sign"], {
+  const signature = execFileSync(presencePath(cfg.presenceBundle), ["sign"], {
     input: JSON.stringify([message(data), canonical(b), canonical(b.task)]),
     encoding: "utf8",
     timeout: 55000,

@@ -62,7 +62,17 @@ func review(_ input: Data) -> (Data, String) {
     """)
 }
 
+func uniqueKey<T>(_ keys: [T]) -> T? {
+    keys.count == 1 ? keys.first : nil
+}
+
+func mayEnroll<T>(_ keys: [T]) -> Bool { keys.isEmpty }
+
 #if VALIDATE_ONLY
+guard mayEnroll([Int]()), !mayEnroll([1]), !mayEnroll([1, 2]),
+      uniqueKey([Int]()) == nil, uniqueKey([1]) == 1,
+      uniqueKey([1, 2]) == nil else { fail() }
+
 _ = review(FileHandle.standardInput.readData(ofLength: 131073))
 #else
 guard let me = SecTaskCreateFromSelf(nil),
@@ -77,8 +87,30 @@ context.touchIDAuthenticationAllowableReuseDuration = 0
 context.localizedFallbackTitle = ""
 guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),
       context.biometryType == .touchID else { fail() }
+func matchingKeys() -> [SecKey] {
+    let query: [CFString: Any] = [
+        kSecUseDataProtectionKeychain: true, kSecAttrAccessGroup: group,
+        kSecClass: kSecClassKey, kSecAttrApplicationTag: tag,
+        kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
+        kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+        kSecAttrTokenID: kSecAttrTokenIDSecureEnclave,
+        kSecUseAuthenticationContext: context, kSecReturnRef: true,
+        kSecMatchLimit: kSecMatchLimitAll
+    ]
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return [] }
+    guard status == errSecSuccess, let keys = result as? [SecKey],
+          !keys.isEmpty else { fail() }
+    return keys
+}
+
 let args = CommandLine.arguments
 if args.count == 2 && args[1] == "enroll" {
+    // Serializar altas de esta instalación. El cierre del proceso libera el bloqueo.
+    let fd = open(Bundle.main.bundlePath, O_RDONLY | O_DIRECTORY)
+    guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0,
+          mayEnroll(matchingKeys()) else { fail() }
     guard let acl = SecAccessControlCreateWithFlags(nil,
         kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         [.privateKeyUsage, .biometryCurrentSet], nil) else { fail() }
@@ -95,7 +127,11 @@ if args.count == 2 && args[1] == "enroll" {
     guard let key = SecKeyCreateRandomKey(params as CFDictionary,nil),
           let pub = SecKeyCopyPublicKey(key),
           let raw = SecKeyCopyExternalRepresentation(pub,nil) as Data?,
-          raw.count == 65 else { fail() }
+          raw.count == 65,
+          let registered = uniqueKey(matchingKeys()),
+          let registeredPub = SecKeyCopyPublicKey(registered),
+          let stored = SecKeyCopyExternalRepresentation(registeredPub,nil) as Data?,
+          stored == raw else { fail() }
     // Prefijo DER de SubjectPublicKeyInfo para un punto P-256 sin comprimir.
     let prefix = Data([0x30,0x59,0x30,0x13,0x06,0x07,0x2a,0x86,0x48,0xce,0x3d,
         0x02,0x01,0x06,0x08,0x2a,0x86,0x48,0xce,0x3d,0x03,0x01,0x07,0x03,0x42,0x00])
@@ -126,17 +162,9 @@ alert.addButton(withTitle: "Continuar con Touch ID")
 app.activate(ignoringOtherApps: true)
 guard alert.runModal() == .alertSecondButtonReturn else { fail() }
 context.localizedReason = "Firmar la operación revisada en Novus AI Coordinator"
-let query: [CFString: Any] = [
-    kSecUseDataProtectionKeychain: true, kSecAttrAccessGroup: group,
-    kSecClass: kSecClassKey, kSecAttrApplicationTag: tag,
-    kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
-    kSecAttrTokenID: kSecAttrTokenIDSecureEnclave,
-    kSecUseAuthenticationContext: context, kSecReturnRef: true
-]
-var ref: CFTypeRef?
-guard SecItemCopyMatching(query as CFDictionary, &ref) == errSecSuccess,
-      let value = ref, CFGetTypeID(value) == SecKeyGetTypeID() else { fail() }
-let key = value as! SecKey
+_ = review(input)
+let keys = matchingKeys()
+guard let key = uniqueKey(keys) else { fail() }
 guard let signature = SecKeyCreateSignature(key,.ecdsaSignatureMessageX962SHA256,data as CFData,nil) else { fail() }
 _ = review(input)
 print((signature as Data).base64EncodedString())
