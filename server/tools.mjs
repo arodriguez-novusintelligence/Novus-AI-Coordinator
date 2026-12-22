@@ -84,12 +84,23 @@ const reply = (data, isError = false) => ({
   ...(isError ? { isError: true } : {}),
 });
 
+// Herramientas que el cliente puede usar en al menos un proyecto existente.
+// El catálogo no anuncia lo que se denegaría; la autorización por proyecto se sigue
+// comprobando en cada llamada (núcleo o list_tasks).
+export function allowedTools(actor, projects) {
+  const ops = new Set();
+  for (const [project, granted] of Object.entries(actor?.grants ?? {}))
+    if (Object.hasOwn(projects, project) && Array.isArray(granted)) for (const op of granted) ops.add(op);
+  return Object.keys(TOOLS).filter((name) => ops.has(name));
+}
+
 export function buildMcpServer({ actor, core, projects, log = () => {} }) {
   const server = new McpServer(
     { name: "novus-ai-coordinator", version: CONTRACT_VERSION },
     { capabilities: { tools: {} } },
   );
-  for (const [name, spec] of Object.entries(TOOLS)) {
+  for (const name of allowedTools(actor, projects)) {
+    const spec = TOOLS[name];
     server.registerTool(
       name,
       {
