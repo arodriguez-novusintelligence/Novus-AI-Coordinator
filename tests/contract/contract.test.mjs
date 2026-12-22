@@ -18,7 +18,7 @@ const ROADMAP = [
   "deploy_environment", "rollback_deployment",
 ];
 const repo = { owner: "novus-org", name: "inventario" };
-const basePlan = (tasks) => ({ summary: "Inventario", acceptance_criteria: ["CRUD de artículos"], tasks });
+const basePlan = (tasks) => ({ scope: "Inventario", acceptance: ["CRUD de artículos"], architecture: "React + API", tests: ["unitarias"], tasks });
 
 test("versión y catálogo completos", () => {
   assert.equal(CONTRACT_V2, "2.0.0");
@@ -62,11 +62,15 @@ test("identificadores con la regex v1", () => {
 });
 
 test("create_project es dry-run por defecto y valida el repositorio", () => {
-  const r = parseInput("create_project", { project: "inv", title: "Inventario", repository: repo, stack: ["react", "node"], idempotency_key: "k" });
+  const r = parseInput("create_project", { project: "inv", repository: repo, stack: ["react", "node"], idempotency_key: "k" });
   assert.ok(r.ok);
   assert.equal(r.data.dry_run, true);
+  // Los metadatos son opcionales (quedan en null en el núcleo) y no admiten campos ajenos.
+  assert.ok(parseInput("create_project", { project: "inv", repository: repo, idempotency_key: "k" }).ok);
+  assert.equal(parseInput("create_project", { project: "inv", title: "I", repository: repo, idempotency_key: "k" }).ok, false);
+  assert.equal(parseInput("create_project", { project: "inv", repository: repo, budget_usd_micros: -1, idempotency_key: "k" }).ok, false);
   for (const bad of [{ owner: "-x", name: "a" }, { owner: "x", name: ".." }, { owner: "x", name: "a b" }, { owner: "x", name: "a", extra: 1 }])
-    assert.equal(parseInput("create_project", { project: "inv", title: "I", repository: bad, stack: ["react"], idempotency_key: "k" }).ok, false, JSON.stringify(bad));
+    assert.equal(parseInput("create_project", { project: "inv", repository: bad, stack: ["react"], idempotency_key: "k" }).ok, false, JSON.stringify(bad));
 });
 
 test("prod rechazado por esquema en todas las herramientas con entorno", () => {
@@ -95,13 +99,20 @@ test("paginación: limit 1–100 y cursor opaco", () => {
 
 test("plan: DAG válido aceptado; ciclos y dependencias inexistentes rechazados", () => {
   const ok = basePlan([
-    { task_id: "api", title: "API", kind: "change", risk: "medium" },
-    { task_id: "ui", title: "UI", kind: "change", risk: "low", depends_on: ["api"] },
+    { task_id: "api", deliverable: "API" },
+    { task_id: "ui", deliverable: "UI", depends_on: ["api"] },
   ]);
-  assert.ok(parseInput("plan_project", { project: "p", base_plan_version: null, plan: ok, idempotency_key: "k" }).ok);
+  const parsed = parseInput("plan_project", { project: "p", base_plan_version: null, plan: ok, idempotency_key: "k" });
+  assert.ok(parsed.ok);
+  assert.equal(parsed.data.plan.estimate, null);
+  assert.equal(parseInput("plan_project", { project: "p", base_plan_version: null, plan: { ...ok, tests: [] }, idempotency_key: "k" }).ok, false);
+  assert.equal(
+    parseInput("plan_project", { project: "p", base_plan_version: null, plan: { ...ok, estimate: { min_usd_micros: 5, max_usd_micros: 1 } }, idempotency_key: "k" }).ok,
+    false,
+  );
   const ciclo = basePlan([
-    { task_id: "a", title: "A", kind: "change", risk: "low", depends_on: ["b"] },
-    { task_id: "b", title: "B", kind: "change", risk: "low", depends_on: ["a"] },
+    { task_id: "a", deliverable: "A", depends_on: ["b"] },
+    { task_id: "b", deliverable: "B", depends_on: ["a"] },
   ]);
   assert.equal(parseInput("plan_project", { project: "p", base_plan_version: 1, plan: ciclo, idempotency_key: "k" }).ok, false);
   assert.equal(dagProblem(ciclo.tasks), "el plan contiene un ciclo");
@@ -166,14 +177,17 @@ test("plan_project conserva needs_input, preguntas y pending_review; nunca appro
   for (const state of ["approved", "draft"]) assert.equal(out("plan_project", { ...base, state }), false);
   assert.equal(out("plan_project", { ...base, state: "pending_review", execution_authorized: true }), false);
   // Completar el perfil: solo campos conocidos y no vacío.
-  const plan = basePlan([{ task_id: "a", title: "A", kind: "change", risk: "low" }]);
+  const plan = basePlan([{ task_id: "a", deliverable: "A" }]);
   assert.ok(parseInput("plan_project", { project: "inv", base_plan_version: null, plan, profile: { region: "us-east-1" }, idempotency_key: "k" }).ok);
   assert.equal(parseInput("plan_project", { project: "inv", base_plan_version: null, plan, profile: {}, idempotency_key: "k" }).ok, false);
   assert.equal(parseInput("plan_project", { project: "inv", base_plan_version: null, plan, profile: { owner: "x" }, idempotency_key: "k" }).ok, false);
 });
 
 test("get_project_status admite el estado inicial del núcleo (plan_version 0)", () => {
-  const base = { project: "web", repository: repo, environments: ["dev"], execution_authorized: false, open_jobs: 0, last_jobs: [] };
+  const profile = { stack: null, account_ref: null, region: null, budget_usd_micros: null, policy: "planning_only" };
+  const base = { project: "web", repository: repo, environments: ["dev"], execution_authorized: false, profile };
   assert.ok(out("get_project_status", { ...base, state: "logical", plan_version: 0 }));
+  assert.ok(out("get_project_status", { ...base, state: "needs_input", plan_version: 1, plan: { plan_version: 1, hash: H, scope: "x" } }));
+  assert.equal(out("get_project_status", { ...base, state: "logical", plan_version: 0, profile: { ...profile, policy: "execute" } }), false);
   assert.equal(out("get_project_status", { ...base, state: "approved", plan_version: 0 }), false);
 });

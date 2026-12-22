@@ -53,7 +53,7 @@ function send(res, status, body, headers = {}) {
   res.end(JSON.stringify(body));
 }
 
-export function createHttpServer({ config, core, authenticate, log = () => {}, now = Date.now }) {
+export function createHttpServer({ config, core, lifecycle = null, authenticate, log = () => {}, now = Date.now }) {
   const { http } = config;
   const perActor = windowLimiter(http.rateLimit, now);
   const authFailures = windowLimiter(http.authFailureLimit, now);
@@ -103,7 +103,7 @@ export function createHttpServer({ config, core, authenticate, log = () => {}, n
         return send(res, 400, { error: "INVALID_JSON" });
       }
 
-      const mcp = buildMcpServer({ actor, core, projects: config.projects, log });
+      const mcp = buildMcpServer({ actor, core, projects: config.projects, lifecycle, lifecycleProjects: config.lifecycle?.owners ?? {}, log });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on("close", () => {
         transport.close().catch(() => {});

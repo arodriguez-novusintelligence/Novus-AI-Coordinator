@@ -96,13 +96,29 @@ export function dagProblem(tasks) {
   return null;
 }
 
+// Plan de proyecto con los mismos campos y límites que el núcleo de ciclo de vida (#146):
+// textos de hasta 512 caracteres, listas de hasta 32 elementos e importes en millonésimas de USD.
+const text = z.string().trim().min(1).max(512);
+const texts = (min = 0) => z.array(text).min(min).max(32);
+const planItem = z.strictObject({ task_id, deliverable: text, depends_on: z.array(task_id).max(32).default([]) });
+export const usdMicros = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const plan = z
   .strictObject({
-    summary: z.string().min(1).max(4000),
-    acceptance_criteria: z.array(z.string().min(1).max(500)).min(1).max(50),
-    tasks: z.array(planTask).min(1).max(200),
-    open_questions: z.array(z.string().min(1).max(500)).max(50).default([]),
-    budget: cost.optional(),
+    scope: text,
+    acceptance: texts(1),
+    architecture: text,
+    decisions: texts().default([]),
+    tasks: z.array(planItem).min(1).max(32),
+    api: texts().default([]),
+    data: texts().default([]),
+    tests: texts(1),
+    questions: texts().default([]),
+    // null = coste desconocido; nunca se inventa una cifra.
+    estimate: z
+      .strictObject({ min_usd_micros: usdMicros, max_usd_micros: usdMicros })
+      .refine((e) => e.max_usd_micros >= e.min_usd_micros, "max_usd_micros < min_usd_micros")
+      .nullable()
+      .default(null),
   })
   .superRefine((p, ctx) => {
     const problem = dagProblem(p.tasks);
@@ -123,13 +139,26 @@ const projectSummary = z.strictObject({
 // Completar datos del perfil que aún son null; exige además configure_project (ver authorization.mjs).
 const profilePatch = z
   .strictObject({
-    stack: z.array(z.string().regex(/^[a-z0-9][a-z0-9.+-]{0,39}$/)).min(1).max(10).optional(),
+    stack: z.array(text).min(1).max(32).optional(),
     account_ref: id.optional(),
     region: id.optional(),
-    budget_usd_micros: z.number().int().nonnegative().optional(),
+    budget_usd_micros: usdMicros.optional(),
   })
   .refine((v) => Object.keys(v).length > 0, "profile vacío");
-const jobSummary = z.strictObject({ job_id, status: z.string().min(1).max(40) });
+// Datos opcionales del perfil al dar de alta; lo omitido queda en null en el núcleo.
+const projectMetadata = {
+  stack: z.array(text).min(1).max(32).optional(),
+  account_ref: id.optional(),
+  region: id.optional(),
+  budget_usd_micros: usdMicros.optional(),
+};
+const projectProfile = z.strictObject({
+  stack: z.array(text).nullable(),
+  account_ref: id.nullable(),
+  region: id.nullable(),
+  budget_usd_micros: usdMicros.nullable(),
+  policy: z.literal("planning_only"),
+});
 const listOf = (item) => z.strictObject({ items: z.array(item), next_cursor: cursor.nullable() });
 const changeSummary = z.strictObject({
   action: z.enum(["create", "update", "delete", "replace"]),
@@ -153,9 +182,8 @@ export const TOOLS_V2 = Object.freeze({
     since: "2.0.0", risk: "plan", write: true, environments: [], approval: "never",
     input: {
       project,
-      title: z.string().min(1).max(200),
       repository,
-      stack: z.array(z.string().regex(/^[a-z0-9][a-z0-9.+-]{0,39}$/)).min(1).max(10),
+      ...projectMetadata,
       dry_run: z.boolean().default(true).describe("Por defecto solo valida nombre, propietario y colisiones"),
       idempotency_key,
     },
@@ -170,7 +198,7 @@ export const TOOLS_V2 = Object.freeze({
   }),
   register_project: tool({
     since: "2.0.0", risk: "plan", write: true, environments: [], approval: "never",
-    input: { project, repository, idempotency_key },
+    input: { project, repository, ...projectMetadata, idempotency_key },
     // Registrar exige que el sondeo confirme el repositorio (si no: REPOSITORY_UNVERIFIED).
     output: projectSummary.extend({ state: z.literal("registered"), remote: z.literal("exists") }),
   }),
@@ -195,8 +223,11 @@ export const TOOLS_V2 = Object.freeze({
   }),
   get_project_status: tool({
     since: "2.0.0", risk: "read", write: false, environments: [], approval: "never",
-    input: { project },
-    output: projectSummary.extend({ open_jobs: z.number().int().min(0), last_jobs: z.array(jobSummary).max(10) }),
+    input: { project, plan_version: z.number().int().min(1).optional().describe("Incluye esa versión del plan y su huella") },
+    output: projectSummary.extend({
+      profile: projectProfile,
+      plan: z.object({ plan_version: z.number().int().min(1), hash: z.string().regex(/^[a-f0-9]{64}$/) }).loose().optional(),
+    }),
   }),
   estimate_cost: tool({
     since: "2.0.0", risk: "plan", write: false, environments: ["dev"], approval: "never",
