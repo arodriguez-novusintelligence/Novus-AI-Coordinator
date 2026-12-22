@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "dbPath": "/ruta/privada/nac/nac.db",
+  "concurrency": 1,
+  "http": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "publicUrl": "https://nac.example.com",
+    "allowedHosts": ["127.0.0.1:8787", "localhost:8787", "nac.example.com"],
+    "allowedOrigins": [],
+    "maxBodyBytes": 65536,
+    "rateLimit": { "windowMs": 60000, "max": 60 },
+    "authFailureLimit": { "windowMs": 300000, "max": 20 }
+  },
+  "oauth": {
+    "issuer": "https://auth.example.com/",
+    "audience": "https://nac.example.com/mcp",
+    "jwksUrl": "https://auth.example.com/.well-known/jwks.json",
+    "requiredScope": "nac"
+  },
+  "clients": [
+    {
+      "id": "ejemplo-claude-local",
+      "human": false,
+      "auth": { "type": "token", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+      "grants": { "proyecto-ejemplo": ["list_projects", "list_tasks", "list_jobs", "get_job", "get_job_evidence", "get_usage"] }
+    },
+    {
+      "id": "ejemplo-chatgpt",
+      "human": false,
+      "auth": { "type": "oauth", "subject": "sujeto-ficticio" },
+      "grants": { "proyecto-ejemplo": ["list_projects", "list_tasks", "list_jobs", "get_job", "get_job_evidence", "get_usage", "submit_job", "cancel_job"] }
+    }
+  ],
+  "projects": {
+    "proyecto-ejemplo": {
+      "approvers": ["persona-ficticia"],
+      "windowMs": 3600000,
+      "maxCalls": 5,
+      "maxPending": 5,
+      "tasks": {
+        "revisar-docs": {
+          "kind": "review", "risk": "ordinary", "revision": "r1",
+          "paths": ["docs"], "workspace": "ejemplo", "dependencies": [],
+          "timeoutMs": 120000, "retries": 0
+        }
+      }
+    }
+  }
+}

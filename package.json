@@ -1,0 +1,25 @@
+{
+  "name": "novus-ai-coordinator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Novus AI Coordinator: núcleo determinista y servidor MCP autenticado",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "bin": {
+    "nac-server": "bin/nac-server.mjs"
+  },
+  "scripts": {
+    "start": "node bin/nac-server.mjs",
+    "check": "for f in core/*.mjs server/*.mjs bin/*.mjs tests/*/*.mjs; do node --check \"$f\" || exit 1; done",
+    "test": "node --test tests/core/*.test.mjs tests/server/*.test.mjs",
+    "test:server": "node --test tests/server/*.test.mjs",
+    "hash-token": "node bin/nac-server.mjs --hash-token"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "jose": "6.3.1",
+    "zod": "4.6.7"
+  }
+}

@@ -1,0 +1,26 @@
+name: NAC core
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['22.13.1', '24']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Verificar sintaxis
+        run: |
+          for f in core/*.mjs tests/core/*.mjs; do node --check "$f"; done
+      - name: Pruebas aisladas sin credenciales
+        run: node --test tests/core/*.test.mjs
