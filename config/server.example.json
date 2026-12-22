@@ -29,7 +29,14 @@
       "id": "ejemplo-chatgpt",
       "human": false,
       "auth": { "type": "oauth", "subject": "sujeto-ficticio" },
-      "grants": { "proyecto-ejemplo": ["list_projects", "list_tasks", "list_jobs", "get_job", "get_job_evidence", "get_usage", "submit_job", "cancel_job"] }
+      "grants": { "proyecto-ejemplo": ["list_projects", "list_tasks", "list_jobs", "get_job", "get_job_evidence", "get_usage"] }
+    },
+    {
+      "id": "ejemplo-chatgpt-envio",
+      "human": false,
+      "auth": { "type": "oauth", "subject": "sujeto-ficticio", "clientId": "cliente-envio-ficticio" },
+      "grants": { "proyecto-ejemplo": ["submit_job"] },
+      "tasks": { "proyecto-ejemplo": ["revisar-docs"] }
     }
   ],
   "projects": {

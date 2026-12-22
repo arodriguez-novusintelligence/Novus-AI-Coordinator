@@ -5,6 +5,7 @@
 // El servidor solo registra y consulta trabajos; la ejecución la hace el worker del núcleo
 // con el mismo dbPath (ver docs/core.md).
 import { Coordinator } from "../core/index.mjs";
+import { Lifecycle } from "../core/lifecycle.mjs";
 import { loadConfig, ConfigError } from "../server/config.mjs";
 import { errorKind } from "../server/log.mjs";
 import { createAuthenticator, newToken } from "../server/auth.mjs";
@@ -42,10 +43,13 @@ const core = new Coordinator({
   verify: async () => false,
 });
 
-const server = createHttpServer({ config, core, authenticate: createAuthenticator(config), log });
+// Ciclo de vida (#142 P1): solo si la configuración privada declara propietarios permitidos.
+// Planifica y registra; no crea repositorios, no ejecuta ni aprovisiona.
+const lifecycle = config.lifecycle ? new Lifecycle({ dbPath: config.dbPath, owners: config.lifecycle.owners }) : null;
+const server = createHttpServer({ config, core, lifecycle, authenticate: createAuthenticator(config), log });
 server.listen(config.http.port, config.http.host, () => {
   const a = server.address();
-  log({ event: "listening", host: a.address, port: a.port, path: "/mcp", oauth: !!config.oauth });
+  log({ event: "listening", host: a.address, port: a.port, path: "/mcp", oauth: !!config.oauth, lifecycle: !!lifecycle });
 });
 
 let closing = false;
@@ -56,6 +60,7 @@ for (const sig of ["SIGINT", "SIGTERM"])
     log({ event: "shutdown", signal: sig });
     server.close(() => {
       core.close();
+      lifecycle?.close();
       process.exit(0);
     });
     setTimeout(() => process.exit(1), 5000).unref();

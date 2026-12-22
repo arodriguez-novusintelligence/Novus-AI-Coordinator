@@ -3,8 +3,14 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { operations } from "../core/index.mjs";
+import { lifecycleOperations } from "../core/lifecycle.mjs";
 
 export const SERVER_OPERATIONS = Object.freeze(["list_tasks"]);
+// configure_project no es una herramienta: permite completar el perfil desde plan_project.
+export const LIFECYCLE_GRANTS = Object.freeze([...lifecycleOperations, "configure_project"]);
+// Operaciones de ciclo de vida que persisten estado (todas salvo la consulta de estado).
+export const LIFECYCLE_WRITES = Object.freeze(LIFECYCLE_GRANTS.filter((o) => o !== "get_project_status"));
+export const WRITE_OPERATIONS = Object.freeze(["submit_job", "cancel_job", "approve_job", "revoke_job", "resolve_job"]);
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/;
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 
@@ -30,7 +36,7 @@ const https = (v, where) => {
 };
 
 export function validateConfig(raw) {
-  only(raw, ["schemaVersion", "dbPath", "concurrency", "http", "oauth", "clients", "projects"], "config");
+  only(raw, ["schemaVersion", "dbPath", "concurrency", "http", "oauth", "clients", "projects", "lifecycle"], "config");
   if (raw.schemaVersion !== 1) fail("config.schemaVersion debe ser 1");
   if (typeof raw.dbPath !== "string" || !isAbsolute(raw.dbPath)) fail("config.dbPath debe ser una ruta absoluta");
   const concurrency = raw.concurrency ?? 1;
@@ -77,40 +83,98 @@ export function validateConfig(raw) {
 
   if (!plain(raw.projects)) fail("config.projects obligatorio");
   const known = new Set([...operations, ...SERVER_OPERATIONS]);
+
+  // Ciclo de vida (#142 P1): proyectos que se pueden crear o registrar y propietarios de
+  // GitHub permitidos para cada uno. Es la fuente de confianza; nunca sale de la petición.
+  let lifecycle;
+  if (raw.lifecycle !== undefined) {
+    only(raw.lifecycle, ["owners"], "lifecycle");
+    if (!plain(raw.lifecycle.owners) || Object.keys(raw.lifecycle.owners).length === 0) fail("lifecycle.owners obligatorio");
+    const owners = {};
+    for (const [project, list] of Object.entries(raw.lifecycle.owners)) {
+      if (!ID.test(project)) fail(`lifecycle.owners: proyecto no válido «${project}»`);
+      if (!Array.isArray(list) || list.length === 0 || !list.every((o) => typeof o === "string" && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(o)))
+        fail(`lifecycle.owners.${project}: propietarios no válidos`);
+      owners[project] = list.map((o) => o.toLowerCase());
+    }
+    lifecycle = Object.freeze({ owners: Object.freeze(owners) });
+  }
+  const lifecycleKnown = new Set(LIFECYCLE_GRANTS);
   if (!Array.isArray(raw.clients) || raw.clients.length === 0) fail("config.clients obligatorio");
   const ids = new Set();
   const hashes = new Set();
-  const subjects = new Set();
+  const profiles = new Set();
   const clients = raw.clients.map((c, i) => {
     const where = `clients[${i}]`;
-    only(c, ["id", "human", "auth", "grants"], where);
+    only(c, ["id", "human", "auth", "grants", "tasks"], where);
     if (!ID.test(c.id ?? "")) fail(`${where}.id no válido`);
     if (ids.has(c.id)) fail(`${where}.id duplicado`);
     ids.add(c.id);
     if (typeof c.human !== "boolean") fail(`${where}.human debe ser booleano`);
-    only(c.auth, ["type", "sha256", "subject"], `${where}.auth`);
+    only(c.auth, ["type", "sha256", "subject", "clientId"], `${where}.auth`);
     if (c.auth.type === "token") {
       if (!/^[0-9a-f]{64}$/.test(c.auth.sha256 ?? "")) fail(`${where}.auth.sha256 debe ser SHA-256 en hex`);
       if (hashes.has(c.auth.sha256)) fail(`${where}.auth.sha256 duplicado`);
       hashes.add(c.auth.sha256);
+      if (c.auth.clientId !== undefined) fail(`${where}.auth.clientId solo aplica a oauth`);
     } else if (c.auth.type === "oauth") {
       if (!oauth) fail(`${where}: auth oauth sin bloque oauth`);
       if (typeof c.auth.subject !== "string" || !c.auth.subject || c.auth.subject.length > 255) fail(`${where}.auth.subject no válido`);
-      if (subjects.has(c.auth.subject)) fail(`${where}.auth.subject duplicado`);
-      subjects.add(c.auth.subject);
+      // Perfil = sujeto + cliente OAuth. Un mismo usuario puede tener un perfil de lectura
+      // genérico y un perfil de envío ligado a un client_id concreto (conector separado).
+      if (c.auth.clientId !== undefined && !ID.test(c.auth.clientId)) fail(`${where}.auth.clientId no válido`);
+      const profile = `${c.auth.subject}\0${c.auth.clientId ?? ""}`;
+      if (profiles.has(profile)) fail(`${where}.auth: sujeto y clientId duplicados`);
+      profiles.add(profile);
+      // Un perfil OAuth que escribe debe fijar el conector (clientId), para que otros conectores
+      // del mismo sujeto no hereden el permiso. Las escrituras de cola exigen además las tareas;
+      // las de ciclo de vida no, porque un proyecto reservado puede no tener tareas todavía.
+      for (const [project, ops] of Object.entries(c.grants ?? {})) {
+        if (!Array.isArray(ops)) continue;
+        const queue = ops.some((o) => WRITE_OPERATIONS.includes(o));
+        const lifecycleWrite = ops.some((o) => LIFECYCLE_WRITES.includes(o));
+        if ((queue || lifecycleWrite) && c.auth.clientId === undefined)
+          fail(`${where}: un perfil OAuth con escritura debe fijar auth.clientId`);
+        if (queue && !Array.isArray(c.tasks?.[project])) fail(`${where}: un perfil OAuth con escritura debe fijar tasks.${project}`);
+      }
     } else fail(`${where}.auth.type debe ser token u oauth`);
     if (!plain(c.grants)) fail(`${where}.grants debe ser un objeto`);
     for (const [project, ops] of Object.entries(c.grants)) {
-      if (!Object.hasOwn(raw.projects, project)) fail(`${where}.grants: proyecto desconocido «${project}»`);
-      if (!Array.isArray(ops) || !ops.every((o) => known.has(o))) fail(`${where}.grants.${project}: operación desconocida`);
+      const inCore = Object.hasOwn(raw.projects, project);
+      const inLifecycle = !!lifecycle && Object.hasOwn(lifecycle.owners, project);
+      if (!inCore && !inLifecycle) fail(`${where}.grants: proyecto desconocido «${project}»`);
+      if (!Array.isArray(ops)) fail(`${where}.grants.${project}: operación desconocida`);
+      for (const o of ops) {
+        // Cada operación solo se concede sobre el catálogo que la implementa.
+        if (known.has(o) ? !inCore : lifecycleKnown.has(o) ? !inLifecycle : true)
+          fail(`${where}.grants.${project}: operación desconocida o fuera de su catálogo «${o}»`);
+      }
+      if (ops.includes("configure_project") && !ops.includes("plan_project"))
+        fail(`${where}.grants.${project}: configure_project exige plan_project`);
     }
-    return Object.freeze({ id: c.id, human: c.human, auth: { ...c.auth }, grants: structuredClone(c.grants) });
+    // tasks (opcional): restringe submit_job y list_tasks a tareas concretas por proyecto.
+    if (c.tasks !== undefined) {
+      if (!plain(c.tasks)) fail(`${where}.tasks debe ser un objeto`);
+      for (const [project, list] of Object.entries(c.tasks)) {
+        if (!Object.hasOwn(c.grants, project)) fail(`${where}.tasks: proyecto sin grants «${project}»`);
+        if (!Array.isArray(list) || list.length === 0 || !list.every((t) => Object.hasOwn(raw.projects[project]?.tasks ?? {}, t)))
+          fail(`${where}.tasks.${project}: tarea desconocida`);
+      }
+    }
+    return Object.freeze({
+      id: c.id,
+      human: c.human,
+      auth: { ...c.auth },
+      grants: structuredClone(c.grants),
+      ...(c.tasks ? { tasks: structuredClone(c.tasks) } : {}),
+    });
   });
 
   return Object.freeze({
     dbPath: raw.dbPath,
     concurrency,
     projects: raw.projects,
+    lifecycle,
     clients,
     oauth,
     http: {

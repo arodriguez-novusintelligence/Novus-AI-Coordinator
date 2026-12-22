@@ -6,9 +6,10 @@ Parte A del issue #131. El servidor expone el núcleo (`core/`, ver [core.md](co
 
 | Verificación | Estado |
 |---|---|
-| Pruebas automáticas con cliente MCP del SDK sobre HTTP real (`tests/server/`) | 11 de 11 |
+| Pruebas automáticas con cliente MCP del SDK sobre HTTP real (`tests/server/`) | 16 de 16 |
 | Servidor real (`bin/nac-server.mjs`) con config privada, consultado con **MCP Inspector CLI** (cliente estándar independiente): `tools/list`, `list_projects`, `list_tasks`, rechazo sin token y `FORBIDDEN` sin permiso | Validado en local (127.0.0.1) |
-| Conexión desde **ChatGPT** | **Pendiente**: requiere URL HTTPS pública y servidor de autorización OAuth (ver abajo) |
+| Conexión de lectura desde **ChatGPT** | Validada en DEV (#131, `NAC_CHATGPT_CONECTADO`) |
+| Perfil de envío separado por `client_id` (ver abajo) | Probado con dobles locales; no activado en DEV |
 | Conexión desde Claude Code / Claude Desktop | Procedimiento documentado, no ejecutado en este PR |
 | Ejecución real hasta PR desde un cliente MCP | Pendiente: depende del worker de Codex (#132) en un entorno autorizado |
 
@@ -22,8 +23,10 @@ Parte A del issue #131. El servidor expone el núcleo (`core/`, ver [core.md](co
 ## Autenticación y autorización
 
 - **Token opaco** (`auth.type: "token"`): para clientes que permiten cabeceras (Claude Code, Inspector, scripts). El servidor solo guarda su SHA-256; compara en tiempo constante. Generar con `npm run hash-token`.
-- **OAuth 2.1 / JWT** (`auth.type: "oauth"`): valida firma con el JWKS del emisor, `iss`, `aud`, `exp`, algoritmo permitido y, si se configura, `scope`. El `sub` debe coincidir con un cliente de la config. Ante 401 el servidor responde `WWW-Authenticate` con `resource_metadata` para que el cliente descubra el servidor de autorización.
-- El actor `{id, human, grants}` sale **solo** de la configuración privada; nunca de argumentos ni de claims distintos de `sub`. Los permisos son por proyecto y operación, y se deniega por defecto.
+- **OAuth 2.1 / JWT** (`auth.type: "oauth"`): valida firma con el JWKS del emisor, `iss`, `aud`, `exp`, algoritmo permitido y, si se configura, `scope`. El `sub` debe coincidir con un cliente de la config; si el cliente fija `auth.clientId`, también el `client_id` del token (o `azp`). Ante 401 el servidor responde `WWW-Authenticate` con `resource_metadata` para que el cliente descubra el servidor de autorización.
+- El actor `{id, human, grants, tasks}` sale **solo** de la configuración privada; nunca de argumentos ni de claims distintos de `sub` y `client_id`. Los permisos son por proyecto y operación, y se deniega por defecto.
+- **Perfiles por conector.** Una misma persona puede tener un perfil de lectura genérico (`subject` sin `clientId`) y un perfil de envío ligado a un `clientId` concreto, que corresponde a un conector OAuth separado. Un token de ese `client_id` usa solo el perfil de envío; cualquier otro usa el de lectura. Un perfil OAuth con operaciones de escritura **debe** fijar `clientId` y `tasks` para cada proyecto donde escribe; la config lo rechaza en caso contrario. Para el piloto, usar además un sujeto distinto del lector (`docs/piloto-web.md`).
+- **Alcance por tarea** (`tasks`, opcional): `{ "<proyecto>": ["<tarea>"] }` limita `submit_job` y `list_tasks` a esas tareas. Una tarea fuera del alcance responde `FORBIDDEN` antes de llegar al núcleo.
 - Cada cliente solo ve los proyectos en los que tiene algún permiso; un proyecto ajeno o inexistente responde `FORBIDDEN` sin distinguirlos.
 - `tools/list` solo anuncia las herramientas que el cliente puede usar en al menos un proyecto: un lector no ve `submit_job` ni `cancel_job`. La autorización por proyecto se sigue comprobando en cada llamada.
 
@@ -47,6 +50,21 @@ Errores: `isError: true` con `{"error": "<CODIGO>"}` (códigos estables de `Coor
 Logs (JSON por stderr): solo códigos estables (`CoordinatorError`, `ERR_*` de Node o la clase del error). Nunca se registra el mensaje de un error interno, porque puede contener datos de la petición o de la configuración.
 
 **No se exponen** `approve_job`, `revoke_job`, `resolve_job` ni la conciliación de publicaciones (ReleaseGuard). Por MCP actúa un modelo con la credencial de una persona; SECURITY.md exige aprobación humana verificable y que ninguna IA se autoapruebe. Las aprobaciones se harán por un canal con identidad humana verificada (pendiente de diseño con Codex).
+
+## Ciclo de vida de proyectos (contrato v2, #142 P1)
+
+Con una sección `lifecycle` en la configuración privada, el servidor expone además `create_project`, `register_project`, `plan_project` y `get_project_status` del contrato v2 (`contract/mcp-v2.mjs`). Cada una se traduce al núcleo `core/lifecycle.mjs`, y la respuesta se valida contra el contrato antes de entregarla.
+
+```json
+"lifecycle": { "owners": { "<proyecto>": ["<propietario-github>"] } }
+```
+
+- `owners` es la fuente de confianza de los propietarios de GitHub permitidos por proyecto; nunca sale de la petición.
+- Los grants de ciclo de vida solo se aceptan sobre proyectos de `lifecycle.owners`, y los del coordinador solo sobre `projects`.
+- `configure_project` no es una herramienta: con `plan_project`, permite completar el perfil (`profile`). Se exige porque la petición trae `profile`, nunca por un indicador del cliente.
+- Crear es una reserva lógica: no crea repositorios. Un 404 de GitHub se informa como `unconfirmed`, y registrar exige `exists`.
+- Planificar devuelve `needs_input` (con preguntas) o `pending_review`; nunca aprueba, ejecuta ni aprovisiona. Las respuestas llevan `execution_authorized: false`.
+- Una respuesta del núcleo que no cumple el contrato se devuelve como `INTERNAL`, sin datos parciales.
 
 ## Instalación local
 
@@ -80,7 +98,7 @@ ChatGPT se conecta a servidores MCP remotos por HTTPS público y no a `localhost
 
 1. **URL HTTPS pública** delante del servidor: túnel saliente (p. ej. Cloudflare Tunnel) o proxy con TLS. El ordenador local no debe abrir puertos. Añadir el dominio a `allowedHosts` y fijar `publicUrl`.
 2. **Servidor de autorización OAuth** que emita JWT con `aud` = `https://<dominio>/mcp` y el `scope` configurado, y que soporte el flujo de registro de cliente que exija ChatGPT. Hay que verificarlo en la documentación vigente de ChatGPT antes de elegir proveedor. El servidor MCP ya publica la metadata RFC 9728 y valida los JWT.
-3. Un cliente `oauth` en la config con el `sub` de la persona y permisos mínimos (lectura primero).
+3. Un cliente `oauth` en la config con el `sub` de la persona y permisos mínimos (lectura primero). Para envíos, un **segundo conector** con su propio cliente OAuth y un perfil `{subject, clientId}` que solo concede `submit_job` en un proyecto y una tarea (ver `config/server.example.json`). El conector de lectura no cambia.
    Añadir `https://chatgpt.com` a `http.allowedOrigins`: si ChatGPT envía la cabecera `Origin`, el servidor la rechaza con 403 cuando no está en la lista, y ChatGPT solo muestra "error de conexión".
 4. Validar desde ChatGPT: listar herramientas, `list_projects` y un `FORBIDDEN` esperado. Hasta entonces la compatibilidad con ChatGPT **no se afirma**.
 
