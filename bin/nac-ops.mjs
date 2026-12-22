@@ -11,7 +11,9 @@ const p = cfg.projects[project];
 check(
   p &&
     Object.keys(cfg.projects).length === 1 &&
-    Object.values(p.tasks).every((t) => t.kind === "review" && t.retries === 0),
+    Object.values(p.tasks).every(
+      (t) => t.kind === "review" && t.risk === "elevated" && t.retries === 0,
+    ),
 );
 const relay = new Relay();
 const core = new Coordinator({
@@ -25,7 +27,8 @@ const authenticate = createAuthenticator(cfg);
 const host = new URL(cfg.http.publicUrl).host;
 const hash = process.env.NAC_WORKER_HASH;
 check(/^[a-f0-9]{64}$/.test(hash));
-let count = 0,
+let controls = 0,
+  count = 0,
   start = Date.now();
 const server = createServer(async (req, res) => {
   const send = (status, value = {}) => {
@@ -45,11 +48,12 @@ const server = createServer(async (req, res) => {
     if (Date.now() - start > 60000) {
       start = Date.now();
       count = 0;
+      controls = 0;
     }
     if (req.url === "/ops/control") {
-      if (++count > 60) return send(429);
       const actor = await authenticate(req.headers.authorization);
       if (!actor?.human) return send(403);
+      if (++controls > 60) return send(429);
       let raw = "";
       req.setEncoding("utf8");
       for await (const part of req) {

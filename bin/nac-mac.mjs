@@ -77,13 +77,29 @@ async function run(offer) {
     const remaining = Math.min(deadline - Date.now() - 5000, task.timeoutMs);
     check(remaining > 60000 && approval.expires > Date.now());
     mkdirSync(join(folder, "used", job_id), { mode: 0o700 });
-    const result = await adapter.execute({
-      project,
-      task_id,
-      engine,
-      task: { ...task, timeoutMs: remaining },
-      signal: AbortSignal.timeout(remaining),
-    });
+    const revoke = new AbortController();
+    const validate = () => {
+      try {
+        check(JSON.parse(readFileSync(permit)).binding === approval.binding);
+      } catch {
+        revoke.abort();
+      }
+    };
+    validate();
+    check(!revoke.signal.aborted);
+    const watch = setInterval(validate, 500);
+    const result = await adapter
+      .execute({
+        project,
+        task_id,
+        engine,
+        task: { ...task, timeoutMs: remaining },
+        signal: AbortSignal.any([
+          revoke.signal,
+          AbortSignal.timeout(remaining),
+        ]),
+      })
+      .finally(() => clearInterval(watch));
     const { status, tokens, cost_micros, answer } = result;
     if (status === "ok")
       writeFileSync(join(folder, "used", job_id, "review.txt"), answer, {

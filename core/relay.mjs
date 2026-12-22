@@ -48,7 +48,40 @@ export class Relay {
   }
   poll(core, snapshot) {
     this.last = Date.now();
-    if (snapshot !== undefined) this.snapshot = snapshot;
+    if (snapshot !== undefined) {
+      const list = (xs) => Array.isArray(xs) && xs.length <= 50;
+      const number = (n) => Number.isSafeInteger(n) && n > 0;
+      this.snapshot =
+        snapshot &&
+        number(snapshot.at) &&
+        list(snapshot.issues) &&
+        snapshot.issues.every(number) &&
+        list(snapshot.pulls) &&
+        snapshot.pulls.every(
+          (p) =>
+            number(p?.number) &&
+            ["MERGEABLE", "CONFLICTING", "UNKNOWN"].includes(p.mergeable) &&
+            [
+              "BEHIND",
+              "BLOCKED",
+              "CLEAN",
+              "DIRTY",
+              "DRAFT",
+              "HAS_HOOKS",
+              "UNKNOWN",
+              "UNSTABLE",
+            ].includes(p.mergeStateStatus) &&
+            [
+              "",
+              "APPROVED",
+              "CHANGES_REQUESTED",
+              "REVIEW_REQUIRED",
+              null,
+            ].includes(p.reviewDecision),
+        )
+          ? snapshot
+          : null;
+    }
     if (this.#busy) return null;
     this.#busy = true;
     const batch = core.tick();

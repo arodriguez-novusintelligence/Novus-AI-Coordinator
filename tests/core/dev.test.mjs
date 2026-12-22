@@ -70,7 +70,7 @@ test("doble de worker, cola SQLite y entrega única", async (t) => {
     kind: "review",
     workspace: "test",
     revision: "a",
-    risk: "ordinary",
+    risk: "elevated",
     paths: ["a"],
     dependencies: [],
     timeoutMs: 1000,
@@ -86,7 +86,7 @@ test("doble de worker, cola SQLite y entrega única", async (t) => {
         windowMs: 60000,
         maxCalls: 1,
         maxPending: 1,
-        approvers: [],
+        approvers: ["human"],
       },
     },
   });
@@ -96,6 +96,15 @@ test("doble de worker, cola SQLite y entrega única", async (t) => {
     project: "demo",
     task_id: "task",
     idempotency_key: "one",
+  });
+  assert.equal(relay.poll(core, { issues: 42 }), null);
+  assert.equal(relay.snapshot, null);
+  await new Promise((resolve) => setImmediate(resolve));
+  const human = { id: "human", human: true, grants: { demo: ["approve_job"] } };
+  core.request(human, "approve_job", {
+    project: "demo",
+    job_id,
+    idempotency_key: "approve",
   });
   const { ticket } = relay.poll(core);
   assert.equal(relay.poll(core), null);

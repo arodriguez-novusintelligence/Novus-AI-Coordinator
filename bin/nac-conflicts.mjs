@@ -22,9 +22,9 @@ else {
         p.baseRefName === "main" &&
         p.isCrossRepository === false,
     );
-    return p.headRefOid;
+    return p;
   };
-  const head = await read();
+  const { baseRefOid: base, headRefOid: head } = await read();
   git(
     "-c",
     "credential.helper=",
@@ -37,7 +37,7 @@ else {
     "refs/heads/main",
     "refs/pull/" + n + "/head",
   );
-  const base = git("ls-remote", "origin", "refs/heads/main").split("\t")[0];
-  check((await read()) === head);
+  const latest = await read();
+  check(latest.headRefOid === head && latest.baseRefOid === base, "STALE_PR");
   console.log(JSON.stringify(propose(process.cwd(), base, head, Number(n))));
 }

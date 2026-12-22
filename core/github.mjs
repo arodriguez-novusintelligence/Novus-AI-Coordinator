@@ -16,7 +16,7 @@ export async function inspectGitHubPR(url, signal) {
       "view",
       url,
       "--json",
-      "url,state,author,baseRefName,headRefName,headRefOid,isCrossRepository",
+      "url,state,author,baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository",
     ],
     { signal, timeout: 10000, maxBuffer: 16384 },
   );

@@ -11,6 +11,8 @@ function load(name) {
   check(stat.uid === process.getuid() && !(stat.mode & 0o077));
   return JSON.parse(readFileSync(name));
 }
+const parent = statSync(dir);
+check(parent.uid === process.getuid() && !(parent.mode & 0o077));
 const cfg = load(file);
 const { submitter, human } = load(join(dir, "operator.json"));
 const [action, id] = process.argv.slice(2);
