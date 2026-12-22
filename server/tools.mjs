@@ -69,8 +69,9 @@ export const TOOLS = Object.freeze({
 function listTasks(actor, projects, input) {
   const p = input.project;
   if (!Object.hasOwn(projects, p) || !actor.grants[p]?.includes("list_tasks")) throw new CoordinatorError("FORBIDDEN");
+  const scope = actor.tasks?.[p];
   return {
-    tasks: Object.entries(projects[p].tasks).map(([task_id, t]) => ({
+    tasks: Object.entries(projects[p].tasks).filter(([task_id]) => !scope || scope.includes(task_id)).map(([task_id, t]) => ({
       task_id,
       kind: t.kind,
       risk: t.risk,
@@ -118,6 +119,9 @@ export function buildMcpServer({ actor, core, projects, log = () => {} }) {
       async (args) => {
         try {
           const input = { ...args };
+          // Perfil limitado a tareas concretas: se comprueba antes de llegar al núcleo.
+          const scope = actor.tasks?.[input.project];
+          if (name === "submit_job" && scope && !scope.includes(input.task_id)) throw new CoordinatorError("FORBIDDEN");
           const out = name === "list_tasks" ? listTasks(actor, projects, input) : core.request(actor, name, input);
           log({ event: "tool", actor: actor.id, tool: name, ok: true });
           return reply(out);

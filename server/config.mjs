@@ -5,6 +5,7 @@ import { isAbsolute } from "node:path";
 import { operations } from "../core/index.mjs";
 
 export const SERVER_OPERATIONS = Object.freeze(["list_tasks"]);
+export const WRITE_OPERATIONS = Object.freeze(["submit_job", "cancel_job", "approve_job", "revoke_job", "resolve_job"]);
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/;
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 
@@ -80,31 +81,57 @@ export function validateConfig(raw) {
   if (!Array.isArray(raw.clients) || raw.clients.length === 0) fail("config.clients obligatorio");
   const ids = new Set();
   const hashes = new Set();
-  const subjects = new Set();
+  const profiles = new Set();
   const clients = raw.clients.map((c, i) => {
     const where = `clients[${i}]`;
-    only(c, ["id", "human", "auth", "grants"], where);
+    only(c, ["id", "human", "auth", "grants", "tasks"], where);
     if (!ID.test(c.id ?? "")) fail(`${where}.id no válido`);
     if (ids.has(c.id)) fail(`${where}.id duplicado`);
     ids.add(c.id);
     if (typeof c.human !== "boolean") fail(`${where}.human debe ser booleano`);
-    only(c.auth, ["type", "sha256", "subject"], `${where}.auth`);
+    only(c.auth, ["type", "sha256", "subject", "clientId"], `${where}.auth`);
     if (c.auth.type === "token") {
       if (!/^[0-9a-f]{64}$/.test(c.auth.sha256 ?? "")) fail(`${where}.auth.sha256 debe ser SHA-256 en hex`);
       if (hashes.has(c.auth.sha256)) fail(`${where}.auth.sha256 duplicado`);
       hashes.add(c.auth.sha256);
+      if (c.auth.clientId !== undefined) fail(`${where}.auth.clientId solo aplica a oauth`);
     } else if (c.auth.type === "oauth") {
       if (!oauth) fail(`${where}: auth oauth sin bloque oauth`);
       if (typeof c.auth.subject !== "string" || !c.auth.subject || c.auth.subject.length > 255) fail(`${where}.auth.subject no válido`);
-      if (subjects.has(c.auth.subject)) fail(`${where}.auth.subject duplicado`);
-      subjects.add(c.auth.subject);
+      // Perfil = sujeto + cliente OAuth. Un mismo usuario puede tener un perfil de lectura
+      // genérico y un perfil de envío ligado a un client_id concreto (conector separado).
+      if (c.auth.clientId !== undefined && !ID.test(c.auth.clientId)) fail(`${where}.auth.clientId no válido`);
+      const profile = `${c.auth.subject}\0${c.auth.clientId ?? ""}`;
+      if (profiles.has(profile)) fail(`${where}.auth: sujeto y clientId duplicados`);
+      profiles.add(profile);
+      // Un perfil OAuth con escritura debe fijar el conector (clientId) y las tareas de cada proyecto donde escribe.
+      for (const [project, ops] of Object.entries(c.grants ?? {})) {
+        if (!Array.isArray(ops) || !ops.some((o) => WRITE_OPERATIONS.includes(o))) continue;
+        if (c.auth.clientId === undefined) fail(`${where}: un perfil OAuth con escritura debe fijar auth.clientId`);
+        if (!Array.isArray(c.tasks?.[project])) fail(`${where}: un perfil OAuth con escritura debe fijar tasks.${project}`);
+      }
     } else fail(`${where}.auth.type debe ser token u oauth`);
     if (!plain(c.grants)) fail(`${where}.grants debe ser un objeto`);
     for (const [project, ops] of Object.entries(c.grants)) {
       if (!Object.hasOwn(raw.projects, project)) fail(`${where}.grants: proyecto desconocido «${project}»`);
       if (!Array.isArray(ops) || !ops.every((o) => known.has(o))) fail(`${where}.grants.${project}: operación desconocida`);
     }
-    return Object.freeze({ id: c.id, human: c.human, auth: { ...c.auth }, grants: structuredClone(c.grants) });
+    // tasks (opcional): restringe submit_job y list_tasks a tareas concretas por proyecto.
+    if (c.tasks !== undefined) {
+      if (!plain(c.tasks)) fail(`${where}.tasks debe ser un objeto`);
+      for (const [project, list] of Object.entries(c.tasks)) {
+        if (!Object.hasOwn(c.grants, project)) fail(`${where}.tasks: proyecto sin grants «${project}»`);
+        if (!Array.isArray(list) || list.length === 0 || !list.every((t) => Object.hasOwn(raw.projects[project].tasks ?? {}, t)))
+          fail(`${where}.tasks.${project}: tarea desconocida`);
+      }
+    }
+    return Object.freeze({
+      id: c.id,
+      human: c.human,
+      auth: { ...c.auth },
+      grants: structuredClone(c.grants),
+      ...(c.tasks ? { tasks: structuredClone(c.tasks) } : {}),
+    });
   });
 
   return Object.freeze({
