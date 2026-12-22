@@ -25,6 +25,7 @@ Parte A del issue #131. El servidor expone el núcleo (`core/`, ver [core.md](co
 - **OAuth 2.1 / JWT** (`auth.type: "oauth"`): valida firma con el JWKS del emisor, `iss`, `aud`, `exp`, algoritmo permitido y, si se configura, `scope`. El `sub` debe coincidir con un cliente de la config. Ante 401 el servidor responde `WWW-Authenticate` con `resource_metadata` para que el cliente descubra el servidor de autorización.
 - El actor `{id, human, grants}` sale **solo** de la configuración privada; nunca de argumentos ni de claims distintos de `sub`. Los permisos son por proyecto y operación, y se deniega por defecto.
 - Cada cliente solo ve los proyectos en los que tiene algún permiso; un proyecto ajeno o inexistente responde `FORBIDDEN` sin distinguirlos.
+- `tools/list` solo anuncia las herramientas que el cliente puede usar en al menos un proyecto: un lector no ve `submit_job` ni `cancel_job`. La autorización por proyecto se sigue comprobando en cada llamada.
 
 ## Herramientas (contrato v1)
 

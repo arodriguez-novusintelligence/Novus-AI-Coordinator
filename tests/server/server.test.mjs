@@ -95,13 +95,22 @@ const call = async (c, name, args = {}) => {
 
 test("descubre las herramientas del contrato v1 y no expone aprobación ni resolución", async (t) => {
   const { connect, tokens } = await setup(t);
-  const c = await connect(tokens.reader);
-  const names = (await c.listTools()).tools.map((x) => x.name).sort();
+  const op = await connect(tokens.operator);
+  const names = (await op.listTools()).tools.map((x) => x.name).sort();
   assert.deepEqual(names, Object.keys(TOOLS).sort());
   for (const banned of ["approve_job", "revoke_job", "resolve_job"]) assert.ok(!names.includes(banned));
-  const tools = (await c.listTools()).tools;
+  const tools = (await op.listTools()).tools;
   assert.equal(tools.find((x) => x.name === "list_jobs").annotations.readOnlyHint, true);
   assert.equal(tools.find((x) => x.name === "submit_job").annotations.readOnlyHint, false);
+});
+
+test("el catálogo solo anuncia las herramientas permitidas al cliente", async (t) => {
+  const { connect, tokens } = await setup(t);
+  const reader = await connect(tokens.reader);
+  const names = (await reader.listTools()).tools.map((x) => x.name).sort();
+  assert.deepEqual(names, [...READ].sort());
+  const r = await reader.callTool({ name: "submit_job", arguments: { project: "alpha", task_id: "leer", idempotency_key: "k1" } });
+  assert.equal(r.isError, true);
 });
 
 test("sin credencial o con credencial inválida responde 401 con desafío OAuth", async (t) => {
@@ -136,8 +145,19 @@ test("aislamiento: cada cliente solo ve y consulta sus proyectos", async (t) => 
 test("autorización denegada: un lector no puede encolar ni cancelar", async (t) => {
   const { connect, tokens } = await setup(t);
   const r = await connect(tokens.reader);
-  assert.deepEqual(await call(r, "submit_job", { project: "alpha", task_id: "leer", idempotency_key: "k1" }), { error: true, data: { error: "FORBIDDEN" } });
-  assert.deepEqual(await call(r, "cancel_job", { project: "alpha", job_id: "x1", idempotency_key: "k2" }), { error: true, data: { error: "FORBIDDEN" } });
+  // Sin el permiso, la herramienta ni siquiera existe para el lector.
+  for (const [name, args] of [
+    ["submit_job", { project: "alpha", task_id: "leer", idempotency_key: "k1" }],
+    ["cancel_job", { project: "alpha", job_id: "x1", idempotency_key: "k2" }],
+  ]) {
+    const res = await r.callTool({ name, arguments: args });
+    assert.equal(res.isError, true);
+    assert.match(res.content[0].text, /not found/i);
+  }
+  // Con el permiso en un proyecto, usarla en otro sigue denegándose.
+  const op = await connect(tokens.operator);
+  assert.deepEqual(await call(op, "submit_job", { project: "beta", task_id: "leer", idempotency_key: "k3" }), { error: true, data: { error: "FORBIDDEN" } });
+  assert.deepEqual(await call(op, "list_tasks", { project: "beta" }), { error: true, data: { error: "FORBIDDEN" } });
 });
 
 test("ciclo de consulta: encolar, consultar estado, evidencia, uso e idempotencia", async (t) => {
