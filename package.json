@@ -12,10 +12,11 @@
   },
   "scripts": {
     "start": "node bin/nac-server.mjs",
-    "check": "for f in dashboard/*.js core/*.mjs server/*.mjs bin/*.mjs tests/*/*.mjs; do node --check \"$f\" || exit 1; done",
-    "test": "node --test tests/core/*.test.mjs tests/server/*.test.mjs",
+    "check": "for f in dashboard/*.js core/*.mjs server/*.mjs contract/*.mjs bin/*.mjs tests/*/*.mjs; do node --check \"$f\" || exit 1; done",
+    "test": "node --test tests/core/*.test.mjs tests/server/*.test.mjs tests/contract/*.test.mjs",
     "test:server": "node --test tests/server/*.test.mjs",
-    "hash-token": "node bin/nac-server.mjs --hash-token"
+    "hash-token": "node bin/nac-server.mjs --hash-token",
+    "test:contract": "node --test tests/contract/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",

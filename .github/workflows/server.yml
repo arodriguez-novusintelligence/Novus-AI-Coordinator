@@ -26,5 +26,7 @@ jobs:
         run: npm run check
       - name: Pruebas del servidor MCP (dobles locales, sin credenciales)
         run: npm run test:server
+      - name: Pruebas del contrato MCP v2
+        run: npm run test:contract
       - name: Auditoría de dependencias
         run: npm audit --omit=dev --audit-level=high
