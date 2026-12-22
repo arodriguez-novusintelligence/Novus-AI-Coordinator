@@ -24,6 +24,7 @@ async function post(path, token, body) {
     method: "POST",
     redirect: "error",
     headers: {
+      "x-nac-project": project,
       ...(token ? { authorization: "Bearer " + token } : {}),
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
@@ -45,7 +46,9 @@ async function call(name, args) {
   return JSON.parse(r.result.content[0].text);
 }
 if (action === "submit") {
-  check(Object.hasOwn(cfg.bindings, id));
+  check(
+    Object.hasOwn(cfg.bindings, id) && cfg.bindings[id].task.kind === "review",
+  );
   console.log(
     await call("submit_job", {
       task_id: id,
@@ -67,7 +70,14 @@ if (action === "submit") {
   if (action === "attest") {
     check(job.status === "running");
     const answer = readFileSync(join(dir, "used", id, "review.txt"), "utf8");
-    check(answer.trim() && answer.includes(b.expected));
+    check(answer.trim());
+    if (b.task.kind === "change") {
+      const { pr, head } = JSON.parse(answer);
+      check(
+        pr.startsWith("https://github.com/" + b.repository + "/pull/") &&
+          /^[a-f0-9]{40}$/.test(head),
+      );
+    } else check(answer.includes(b.expected));
     evidence = digest([id, b.task.revision, answer]);
     console.log(JSON.stringify({ answer, evidence }));
   }

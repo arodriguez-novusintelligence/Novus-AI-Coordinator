@@ -14,12 +14,27 @@ export function authorized(header, hash) {
 }
 // La única cola persistente es la del Coordinator. No reenviar un lease incierto.
 export class Relay {
+  #project;
+  #allowChange;
+  constructor(project, allowChange = false) {
+    this.#project = project;
+    this.#allowChange = allowChange;
+  }
   #current;
   #busy = false;
   last = 0;
   snapshot = null;
   execute({ job_id, project, task_id, task, engine, signal }) {
-    check(!this.#current && task.kind === "review" && task.retries === 0);
+    check(
+      !this.#current &&
+        (!this.#project || project === this.#project) &&
+        task.risk === "elevated" &&
+        task.retries === 0,
+    );
+    if (task.kind !== "review")
+      check(
+        this.#allowChange && task.kind === "change" && task.engine === "codex",
+      );
     return new Promise((resolve, reject) => {
       const ticket = randomUUID();
       this.#current = {
@@ -32,6 +47,7 @@ export class Relay {
           policy: digest(task),
           deadline: Date.now() + task.timeoutMs,
         },
+        task,
         resolve,
       };
       signal.addEventListener(
@@ -85,7 +101,7 @@ export class Relay {
     }
     if (this.#busy || this.#current) return null;
     this.#busy = true;
-    const batch = core.tick();
+    const batch = core.tick(this.#project);
     batch
       .catch(() => {})
       .finally(() => {
@@ -94,7 +110,7 @@ export class Relay {
     // tick reserva e inicia el adaptador de forma síncrona antes de su primer await.
     return this.#current?.offer ?? null;
   }
-  finish({ ticket, status, tokens, cost_micros, evidence }) {
+  finish({ ticket, status, tokens, cost_micros, evidence, pr, head }) {
     check(
       this.#current &&
         ticket === this.#current.offer.ticket &&
@@ -104,7 +120,20 @@ export class Relay {
     const current = this.#current;
     if (status === "ok") {
       check(typeof evidence === "string" && /^[a-f0-9]{64}$/.test(evidence));
-      current.pending = { status, tokens, cost_micros, evidence };
+      const { task, offer } = current;
+      if (task.kind === "change") {
+        check(
+          typeof pr === "string" &&
+            pr.startsWith("https://github.com/" + task.repository + "/pull/") &&
+            typeof head === "string" &&
+            /^[a-f0-9]{40}$/.test(head),
+        );
+        check(
+          evidence ===
+            digest([offer.job_id, task.revision, JSON.stringify({ pr, head })]),
+        );
+      }
+      current.pending = { status, tokens, cost_micros, evidence, pr, head };
       current.timeout = setTimeout(
         () => {
           if (this.#current !== current) return;
