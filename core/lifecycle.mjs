@@ -306,7 +306,20 @@ export class Lifecycle {
         if (patch)
           check(granted(actor, project, "configure_project"), "FORBIDDEN");
         const prior = replay();
-        if (prior) return prior;
+        if (prior) {
+          // Resultados guardados antes de incluir questions: se recuperan del plan exacto
+          // de esa versión, sin mirar versiones posteriores.
+          if (!Array.isArray(prior.questions)) {
+            const saved = s.get(
+              "SELECT body FROM lc_plans_v1 WHERE project=? AND revision=?",
+              project,
+              prior.plan_version,
+            );
+            check(saved, "NOT_FOUND");
+            prior.questions = JSON.parse(saved.body).questions;
+          }
+          return prior;
+        }
         check(current.revision === input.expected_version, "STALE_PLAN");
         if (patch) profile = clarify(profile, input.profile);
         const plan = planOf(input, profile);

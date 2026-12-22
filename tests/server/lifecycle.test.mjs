@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Coordinator } from "../../core/index.mjs";
 import { Lifecycle } from "../../core/lifecycle.mjs";
+import { DatabaseSync } from "node:sqlite";
 import { validateConfig, ConfigError } from "../../server/config.mjs";
 import { createAuthenticator, newToken } from "../../server/auth.mjs";
 import { createHttpServer } from "../../server/http.mjs";
@@ -69,7 +70,7 @@ async function setup(t, { probe = async () => "unconfirmed" } = {}) {
     clients.push(c);
     return c;
   };
-  return { connect, tokens: { planner: planner.token, configurer: configurer.token, reader: reader.token, outsider: outsider.token }, events };
+  return { connect, dbPath: config.dbPath, tokens: { planner: planner.token, configurer: configurer.token, reader: reader.token, outsider: outsider.token }, events };
 }
 const call = async (c, name, args = {}) => {
   const r = await c.callTool({ name, arguments: args });
@@ -86,6 +87,9 @@ test("el catálogo anuncia solo las herramientas de ciclo de vida concedidas", a
   const tools = (await (await connect(tokens.planner)).listTools()).tools;
   assert.equal(tools.find((x) => x.name === "get_project_status").annotations.readOnlyHint, true);
   assert.equal(tools.find((x) => x.name === "plan_project").annotations.readOnlyHint, false);
+  // Crear y registrar consultan GitHub; planificar y consultar no.
+  const openWorld = Object.fromEntries(tools.map((x) => [x.name, x.annotations.openWorldHint]));
+  assert.deepEqual(openWorld, { create_project: true, register_project: true, plan_project: false, get_project_status: false });
 });
 
 test("create_project: dry-run por defecto, reserva lógica con 404 y nunca crea el repositorio", async (t) => {
@@ -163,6 +167,33 @@ test("plan_project: preguntas abiertas, versión optimista y perfil solo con con
   assert.equal(st.plan.hash, p2.data.hash);
   assert.deepEqual(st.plan.tasks.map((x) => x.task_id), ["api", "ui"]);
   assert.equal(st.profile.region, "us-east-1");
+  // Perfil histórico de cada versión, separado del vigente: la v1 se guardó sin región ni presupuesto.
+  assert.equal(st.plan.profile.budget_usd_micros, 5_000_000);
+  const v1 = (await call(c, "get_project_status", { project: "inv", plan_version: 1 })).data;
+  assert.equal(v1.plan.profile.region, null);
+  assert.equal(v1.plan.profile.budget_usd_micros, null);
+  assert.equal(v1.profile.region, "us-east-1");
+});
+
+test("reintento de un plan guardado sin questions: se recuperan de su versión exacta", async (t) => {
+  const { connect, tokens, dbPath } = await setup(t);
+  const c = await connect(tokens.planner);
+  await call(c, "create_project", { project: "inv", repository: repo, dry_run: false, idempotency_key: "c" });
+  const args = { project: "inv", base_plan_version: null, plan: { ...plan, questions: ["¿Multialmacén?"] }, idempotency_key: "p1" };
+  const first = (await call(c, "plan_project", args)).data;
+  // Simula un resultado guardado por el núcleo anterior (sin questions).
+  const db = new DatabaseSync(dbPath);
+  const row = db.prepare("SELECT seq,result FROM lc_events_v1 WHERE operation='plan_project'").get();
+  const { questions: _q, ...legacy } = JSON.parse(row.result);
+  db.prepare("UPDATE lc_events_v1 SET result=? WHERE seq=?").run(JSON.stringify(legacy), row.seq);
+  db.close();
+  // Una versión posterior no altera la respuesta original.
+  await call(c, "plan_project", { project: "inv", base_plan_version: 1, plan: { ...plan, questions: ["Otra"] }, idempotency_key: "p2" });
+  const replay = await call(c, "plan_project", args);
+  assert.equal(replay.error, false, JSON.stringify(replay.data));
+  assert.deepEqual(replay.data, first);
+  assert.ok(replay.data.questions.includes("¿Multialmacén?"));
+  assert.ok(!replay.data.questions.includes("Otra"));
 });
 
 test("aislamiento: proyecto ajeno, lector sin escritura y entrada no declarada", async (t) => {
@@ -192,5 +223,14 @@ test("la configuración valida el catálogo de cada operación", () => {
     { ...base, lifecycle: { owners: { inv: ["no valido!"] } }, clients: client({ alpha: ["list_jobs"] }) },
     { ...base, lifecycle: { owners: {}, extra: 1 }, clients: client({ alpha: ["list_jobs"] }) },
   ];
-  for (const cfg of bad) assert.throws(() => validateConfig(cfg), ConfigError, JSON.stringify(cfg.clients[0].grants));
+  // OAuth: las escrituras de ciclo de vida exigen clientId (sin tasks); un lector genérico sí vale.
+  const oauth = { issuer: "https://auth.test/", audience: "https://nac.test/mcp", jwksUrl: "https://auth.test/jwks" };
+  const withOauth = (clients) => ({ ...base, oauth, http: { ...base.http, publicUrl: "https://nac.test" }, lifecycle: { owners: { inv: ["example"] } }, clients });
+  const o = (id, auth, grants) => ({ id, human: false, auth: { type: "oauth", subject: "u", ...auth }, grants });
+  assert.ok(
+    validateConfig(withOauth([o("test-lector", {}, { inv: ["get_project_status"] }), o("test-plan", { clientId: "c1" }, { inv: ["create_project", "plan_project", "configure_project"] })])),
+  );
+  for (const ops of [["create_project"], ["register_project"], ["plan_project"], ["plan_project", "configure_project"]])
+    bad.push(withOauth([o("test-gen", {}, { inv: ops })]));
+  for (const cfg of bad) assert.throws(() => validateConfig(cfg), ConfigError, JSON.stringify(cfg.clients.at(-1).grants));
 });

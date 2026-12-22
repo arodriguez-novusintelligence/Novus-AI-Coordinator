@@ -226,7 +226,11 @@ export const TOOLS_V2 = Object.freeze({
     input: { project, plan_version: z.number().int().min(1).optional().describe("Incluye esa versión del plan y su huella") },
     output: projectSummary.extend({
       profile: projectProfile,
-      plan: z.object({ plan_version: z.number().int().min(1), hash: z.string().regex(/^[a-f0-9]{64}$/) }).loose().optional(),
+      // profile del plan = perfil con el que se guardó esa versión (ausente en versiones antiguas).
+      plan: z
+        .object({ plan_version: z.number().int().min(1), hash: z.string().regex(/^[a-f0-9]{64}$/), profile: projectProfile.optional() })
+        .loose()
+        .optional(),
     }),
   }),
   estimate_cost: tool({

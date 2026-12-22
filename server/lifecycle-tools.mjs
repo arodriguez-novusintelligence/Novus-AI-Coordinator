@@ -68,6 +68,13 @@ function toCore(name, a) {
   throw new CoordinatorError("FORBIDDEN");
 }
 
+const profileOut = (p = {}) => ({
+  stack: p.stack ?? null,
+  account_ref: p.account_ref ?? null,
+  region: p.region ?? null,
+  budget_usd_micros: p.budget_usd_micros ?? null,
+  policy: p.policy,
+});
 const summary = (o) => ({
   project: o.project,
   state: o.state,
@@ -93,14 +100,16 @@ function fromCore(name, a, o) {
         execution_authorized: o.execution_authorized,
       };
     case "get_project_status": {
-      const { stack, account_ref, region, budget_usd_micros, policy } = o.profile ?? {};
-      const out = { ...summary(o), profile: { stack, account_ref, region, budget_usd_micros, policy } };
+      const out = { ...summary(o), profile: profileOut(o.profile) };
       if (o.plan) {
-        const { revision, tasks, profile: _historic, ...rest } = o.plan;
+        const { revision, tasks, profile: historic, ...rest } = o.plan;
         out.plan = {
           ...rest,
           plan_version: revision,
           tasks: (tasks ?? []).map((t) => ({ task_id: t.id, deliverable: t.deliverable, depends_on: t.dependencies })),
+          // Perfil con el que se guardó esa versión (participa en la huella), separado del vigente.
+          // Las versiones anteriores a que el núcleo lo guardara no lo traen: no se inventa.
+          ...(historic ? { profile: profileOut(historic) } : {}),
         };
       }
       return out;
@@ -122,7 +131,14 @@ export function registerLifecycleTools(server, { actor, lifecycle, names, log = 
         title: TEXT[name][0],
         description: TEXT[name][1],
         inputSchema: z.strictObject(spec.input),
-        annotations: { title: TEXT[name][0], readOnlyHint: !spec.write, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        annotations: {
+          title: TEXT[name][0],
+          readOnlyHint: !spec.write,
+          destructiveHint: false,
+          idempotentHint: true,
+          // Crear y registrar consultan GitHub: dependen de un sistema externo.
+          openWorldHint: name === "create_project" || name === "register_project",
+        },
       },
       async (args) => {
         try {

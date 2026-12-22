@@ -8,6 +8,8 @@ import { lifecycleOperations } from "../core/lifecycle.mjs";
 export const SERVER_OPERATIONS = Object.freeze(["list_tasks"]);
 // configure_project no es una herramienta: permite completar el perfil desde plan_project.
 export const LIFECYCLE_GRANTS = Object.freeze([...lifecycleOperations, "configure_project"]);
+// Operaciones de ciclo de vida que persisten estado (todas salvo la consulta de estado).
+export const LIFECYCLE_WRITES = Object.freeze(LIFECYCLE_GRANTS.filter((o) => o !== "get_project_status"));
 export const WRITE_OPERATIONS = Object.freeze(["submit_job", "cancel_job", "approve_job", "revoke_job", "resolve_job"]);
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/;
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -124,11 +126,16 @@ export function validateConfig(raw) {
       const profile = `${c.auth.subject}\0${c.auth.clientId ?? ""}`;
       if (profiles.has(profile)) fail(`${where}.auth: sujeto y clientId duplicados`);
       profiles.add(profile);
-      // Un perfil OAuth con escritura debe fijar el conector (clientId) y las tareas de cada proyecto donde escribe.
+      // Un perfil OAuth que escribe debe fijar el conector (clientId), para que otros conectores
+      // del mismo sujeto no hereden el permiso. Las escrituras de cola exigen además las tareas;
+      // las de ciclo de vida no, porque un proyecto reservado puede no tener tareas todavía.
       for (const [project, ops] of Object.entries(c.grants ?? {})) {
-        if (!Array.isArray(ops) || !ops.some((o) => WRITE_OPERATIONS.includes(o))) continue;
-        if (c.auth.clientId === undefined) fail(`${where}: un perfil OAuth con escritura debe fijar auth.clientId`);
-        if (!Array.isArray(c.tasks?.[project])) fail(`${where}: un perfil OAuth con escritura debe fijar tasks.${project}`);
+        if (!Array.isArray(ops)) continue;
+        const queue = ops.some((o) => WRITE_OPERATIONS.includes(o));
+        const lifecycleWrite = ops.some((o) => LIFECYCLE_WRITES.includes(o));
+        if ((queue || lifecycleWrite) && c.auth.clientId === undefined)
+          fail(`${where}: un perfil OAuth con escritura debe fijar auth.clientId`);
+        if (queue && !Array.isArray(c.tasks?.[project])) fail(`${where}: un perfil OAuth con escritura debe fijar tasks.${project}`);
       }
     } else fail(`${where}.auth.type debe ser token u oauth`);
     if (!plain(c.grants)) fail(`${where}.grants debe ser un objeto`);
