@@ -6,9 +6,9 @@ import { check, granted } from "../core/policy.mjs";
 import { authorized, budget } from "../core/relay.mjs";
 import { loadConfig } from "../server/config.mjs";
 import { createAuthenticator } from "../server/auth.mjs";
-const cfg = loadConfig(process.env.NAC_CONFIG);
 import { buildWorkers } from "../core/workers.mjs";
 
+const cfg = loadConfig(process.env.NAC_CONFIG);
 const primary = process.env.NAC_PROJECT;
 const workers = buildWorkers(cfg, process.env);
 const db = new DatabaseSync(cfg.dbPath, { readOnly: true });

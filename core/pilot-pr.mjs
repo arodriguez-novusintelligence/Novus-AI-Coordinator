@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { check } from "./policy.mjs";
 const sha = /^[a-f0-9]{40}$/;
 const name = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
@@ -58,6 +59,7 @@ export async function inspectPilotPR(
   signal,
   { task: t },
   request = fetch,
+  wait = delay,
 ) {
   validatePilot(t);
   const prefix = "https://github.com/" + t.repository + "/pull/";
@@ -96,17 +98,41 @@ export async function inspectPilotPR(
         files.some((x) => x.filename === f && x.status === "added"),
       ),
   );
-  const runs = await get(
-    "actions/workflows/deploy-dev.yml/runs?event=pull_request&head_sha=" +
-      pr.head.sha +
-      "&per_page=1",
-  );
-  const run = runs.workflow_runs[0];
+  // Solo repetimos lecturas de CI, nunca la ejecución del agente ni la publicación.
+  let run;
+  for (let nPoll = 0; nPoll < 10; nPoll++) {
+    if (nPoll) await wait(5000, undefined, { signal });
+    const runs = await get(
+      "actions/workflows/deploy-dev.yml/runs?event=pull_request&head_sha=" +
+        pr.head.sha +
+        "&per_page=1",
+    );
+    run = runs.workflow_runs[0];
+    if (run?.status === "completed") break;
+  }
   check(
     run?.conclusion === "success" &&
+      run.status === "completed" &&
       run.head_sha === pr.head.sha &&
       run.event === "pull_request" &&
-      run.pull_requests.some((x) => x.number === Number(n)),
+      run.head_branch === t.branch &&
+      run.head_repository.full_name === t.repository &&
+      Number.isSafeInteger(run.id) &&
+      (run.pull_requests.length === 0 ||
+        run.pull_requests.some((x) => x.number === Number(n))),
+  );
+  const { jobs, total_count } = await get("actions/runs/" + run.id + "/jobs");
+  check(
+    jobs.length === 3 &&
+      total_count === jobs.length &&
+      ["verify", "deploy", "deploy-prod"].every((name) =>
+        jobs.some(
+          (j) =>
+            j.name === name &&
+            j.head_sha === pr.head.sha &&
+            j.conclusion === (name === "verify" ? "success" : "skipped"),
+        ),
+      ),
   );
   const current = await get("pulls/" + n);
   check(

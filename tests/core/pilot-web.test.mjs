@@ -186,21 +186,37 @@ test("el servidor exige evidencia de GitHub independiente vinculada a archivos, 
               filename,
               status: bad.file ?? "added",
             }))
-          : url.includes("/actions/")
+          : url.endsWith("/jobs")
             ? {
-                workflow_runs: [
-                  {
-                    event: "pull_request",
-                    conclusion: bad.ci ?? "success",
-                    head_sha: head,
-                    pull_requests: [{ number: 8 }],
-                  },
-                ],
+                total_count: 3,
+                jobs: ["verify", "deploy", "deploy-prod"].map((name) => ({
+                  name,
+                  head_sha: head,
+                  conclusion:
+                    name === "verify" ? "success" : (bad.deploy ?? "skipped"),
+                })),
               }
-            : { ...proof, ...bad },
+            : url.includes("/actions/")
+              ? {
+                  workflow_runs: [
+                    {
+                      event: "pull_request",
+                      id: 12,
+                      status: "completed",
+                      head_branch: branch,
+                      head_repository: { full_name: repository },
+                      conclusion: bad.ci ?? "success",
+                      head_sha: head,
+                      pull_requests: bad.links ?? [],
+                    },
+                  ],
+                }
+              : { ...proof, ...bad },
     });
   for (const bad of [
     { ci: "failure" },
+    { links: [{ number: 42 }] },
+    { deploy: "success" },
     { file: "modified" },
     { commits: 2 },
     { state: "closed" },
@@ -210,6 +226,17 @@ test("el servidor exige evidencia de GitHub independiente vinculada a archivos, 
     (await inspectPilotPR(pr, undefined, { task }, get())).headRefOid,
     head,
   );
+  let polls = 0;
+  const pending = async (url) =>
+    url.includes("/runs?") && polls++ === 0
+      ? { ok: true, json: async () => ({ workflow_runs: [] }) }
+      : get()(url);
+  assert.equal(
+    (await inspectPilotPR(pr, undefined, { task }, pending, async () => {}))
+      .headRefOid,
+    head,
+  );
+  assert.equal(polls, 2);
 });
 test("doble de Agent Bridge, la propuesta de cambio se genera en lectura", async (t) => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "nac-fixture-")));

@@ -11,6 +11,7 @@ import {
   lstat,
   readFile,
   rename,
+  cp,
   readdir,
 } from "node:fs/promises";
 import { check } from "./policy.mjs";
@@ -87,12 +88,29 @@ export async function verifyWeb({ cwd, revision, files, signal, preview }) {
       (await lstat(dist)).isDirectory() &&
         (await lstat(join(dist, "index.html"))).isFile(),
     );
+    let size = 0,
+      count = 0;
     for (const entry of await readdir(dist, {
       recursive: true,
       withFileTypes: true,
-    }))
+    })) {
       check(entry.isDirectory() || entry.isFile());
-    await rename(dist, preview);
+      const stat = await lstat(join(entry.parentPath, entry.name));
+      size += stat.size;
+      check(
+        ++count <= 2000 && size <= 64 * 1024 * 1024 && !stat.isSymbolicLink(),
+      );
+    }
+    try {
+      await rename(dist, preview);
+    } catch (error) {
+      if (error.code !== "EXDEV") throw error;
+      await cp(dist, preview, {
+        recursive: true,
+        errorOnExist: true,
+        force: false,
+      });
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
