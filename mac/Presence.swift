@@ -14,6 +14,10 @@ func fingerprint(_ text: String) -> String {
     SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
+func isFresh(_ at: Int64, now: Double) -> Bool {
+    (-5000..<60000).contains(now - Double(at))
+}
+
 func review(_ input: Data) -> (Data, String) {
     guard input.count <= 131072,
           let parts = try? JSONDecoder().decode([String].self, from: input),
@@ -26,7 +30,7 @@ func review(_ input: Data) -> (Data, String) {
           let op = fields[3] as? String, ["approve_job","revoke_job","attest_review"].contains(op),
           let job = fields[4] as? String, let taskID = fields[5] as? String,
           let at = fields[8] as? Int64,
-          (-5...60).contains(Date().timeIntervalSince1970 - Double(at)/1000),
+          isFresh(at, now: (Date().timeIntervalSince1970 * 1000).rounded(.down)),
           let revision = fields[9] as? String, let evidence = fields[10] as? String,
           fields[6] as? String == fingerprint(parts[2]),
           fields[7] as? String == fingerprint(parts[1]),
@@ -69,7 +73,9 @@ func uniqueKey<T>(_ keys: [T]) -> T? {
 func mayEnroll<T>(_ keys: [T]) -> Bool { keys.isEmpty }
 
 #if VALIDATE_ONLY
-guard mayEnroll([Int]()), !mayEnroll([1]), !mayEnroll([1, 2]),
+guard isFresh(5000, now: 0), !isFresh(5001, now: 0),
+      isFresh(0, now: 59999), !isFresh(0, now: 60000),
+      mayEnroll([Int]()), !mayEnroll([1]), !mayEnroll([1, 2]),
       uniqueKey([Int]()) == nil, uniqueKey([1]) == 1,
       uniqueKey([1, 2]) == nil else { fail() }
 
