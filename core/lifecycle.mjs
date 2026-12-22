@@ -327,7 +327,12 @@ export class Lifecycle {
           JSON.stringify(profile),
           project,
         );
-        return persist({ ...summary({ ...current, revision, state }), hash });
+        // Las preguntas abiertas (las recibidas y las que genera el núcleo) acompañan a needs_input.
+        return persist({
+          ...summary({ ...current, revision, state }),
+          hash,
+          questions: plan.questions,
+        });
       });
     const profile = registration;
     const { owner, repository } = profile;
