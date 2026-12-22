@@ -1,7 +1,7 @@
 // Interfaz local del operador. El worker no lee la credencial humana.
 import { readFileSync, statSync, writeFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { message } from "../core/presence.mjs";
 import { execFileSync } from "node:child_process";
 import { digest, check } from "../core/policy.mjs";
 const file = process.env.NAC_MAC;
@@ -14,7 +14,7 @@ function load(name) {
 const parent = statSync(dir);
 check(parent.uid === process.getuid() && !(parent.mode & 0o077));
 const cfg = load(file);
-const { submitter, human } = load(join(dir, "operator.json"));
+const { submitter } = load(join(dir, "submitter.json"));
 const [action, id] = process.argv.slice(2);
 const url = new URL(cfg.url);
 check(url.protocol === "https:");
@@ -24,7 +24,7 @@ async function post(path, token, body) {
     method: "POST",
     redirect: "error",
     headers: {
-      authorization: "Bearer " + token,
+      ...(token ? { authorization: "Bearer " + token } : {}),
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
     },
@@ -53,59 +53,78 @@ if (action === "submit") {
     }),
   );
 } else {
-  check(["approve", "revoke"].includes(action) && /^[a-f0-9-]{36}$/.test(id));
+  check(
+    ["approve", "revoke", "attest"].includes(action) &&
+      /^[a-f0-9-]{36}$/.test(id),
+  );
   const permit = join(dir, "permits", id);
-  if (action === "approve") {
-    const job = await call("get_job", { job_id: id });
-    check(
-      job.status === "pending_approval" &&
-        Object.hasOwn(cfg.bindings, job.task_id),
-    );
-    const b = cfg.bindings[job.task_id];
-    check(job.engine === b.engine);
-    const message = [
-      "Autorizar una revisión con posible consumo de cuota",
+  const job = await call("get_job", { job_id: id });
+  check(Object.hasOwn(cfg.bindings, job.task_id));
+  const b = cfg.bindings[job.task_id];
+  check(job.engine === b.engine);
+  const operation = action === "attest" ? "attest_review" : action + "_job";
+  let evidence = "";
+  if (action === "attest") {
+    check(job.status === "running");
+    const answer = readFileSync(join(dir, "used", id, "review.txt"), "utf8");
+    check(answer.trim() && answer.includes(b.expected));
+    evidence = digest([id, b.task.revision, answer]);
+    console.log(JSON.stringify({ answer, evidence }));
+  }
+  if (action === "approve") check(job.status === "pending_approval");
+  console.log(
+    JSON.stringify({
+      operation,
       project,
-      job.task_id,
       id,
-      b.engine,
-      b.head,
-      b.prompt,
-    ].join("\n");
-    check(
-      execFileSync(
-        "/usr/bin/osascript",
-        [
-          "-e",
-          "on run argv",
-          "-e",
-          'display dialog (item 1 of argv) buttons {"Cancelar", "Autorizar"} default button "Cancelar" cancel button "Cancelar"',
-          "-e",
-          "return button returned of result",
-          "-e",
-          "end run",
-          message,
-        ],
-        { encoding: "utf8" },
-      ).trim() === "Autorizar",
-    );
+      task: job.task_id,
+      head: b.head,
+      prompt: b.prompt,
+      binding: digest(b),
+    }),
+  );
+  const data = {
+    host: url.host,
+    project,
+    operation,
+    job_id: id,
+    task_id: job.task_id,
+    policy: digest(b.task),
+    binding: digest(b),
+    at: Date.now(),
+    evidence,
+  };
+  const signature = execFileSync("/usr/local/libexec/nac-presence", ["sign"], {
+    input: message(data),
+    encoding: "utf8",
+    timeout: 55000,
+  }).trim();
+  // El marcador local solo puede impedir el arranque. No autoriza la cola.
+  if (action === "approve")
     writeFileSync(
       permit,
       JSON.stringify({ binding: digest(b), expires: Date.now() + 900000 }),
-      { mode: 0o600 },
+      { mode: 0o600, flag: "wx" },
     );
-  } else {
+  try {
+    console.log(
+      await post("/ops/control", null, {
+        operation,
+        job_id: id,
+        at: data.at,
+        evidence,
+        signature,
+      }),
+    );
+  } catch (e) {
+    if (action === "approve") unlinkSync(permit);
+    throw e;
+  }
+  if (action === "revoke") {
     try {
       unlinkSync(permit);
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
     }
   }
-  console.log(
-    await post("/ops/control", human, {
-      operation: action + "_job",
-      job_id: id,
-      idempotency_key: randomUUID(),
-    }),
-  );
 }

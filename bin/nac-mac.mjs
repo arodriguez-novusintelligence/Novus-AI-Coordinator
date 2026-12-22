@@ -45,6 +45,7 @@ async function run(offer) {
       task.engine === engine &&
       task.retries === 0 &&
       digest(task) === policy &&
+      offer.binding === digest(b) &&
       !b.allowWrite,
   );
   // Permiso local explícito y de un solo uso, ligado a trabajo y plantilla.
@@ -107,6 +108,8 @@ async function run(offer) {
         flag: "wx",
       });
     return {
+      evidence:
+        status === "ok" ? digest([job_id, task.revision, answer]) : undefined,
       status:
         status === "ok" && !answer?.includes(b.expected) ? "failed" : status,
       tokens,

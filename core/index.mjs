@@ -512,6 +512,16 @@ export class Coordinator {
       else {
         if (t.kind === "change")
           s.run("UPDATE jobs SET pr=? WHERE job_id=?", result.pr, j.job_id);
+        if (
+          t.kind === "review" &&
+          /^[a-f0-9]{64}$/.test(result.evidence ?? "") &&
+          current.approval
+        )
+          this.#event(
+            j.job_id,
+            current.approval,
+            "review_digest:" + result.evidence,
+          );
         set("completed", "verified");
       }
       return view(this.#job(j.job_id));
