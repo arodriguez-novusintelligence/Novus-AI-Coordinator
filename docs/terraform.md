@@ -21,12 +21,16 @@ Se admiten nombres de proyecto de 2 a 24 caracteres en minúsculas, dígitos y g
 
 | Módulo | Recursos | Dependencias |
 | --- | --- | --- |
-| data | DynamoDB bajo demanda, pk y sk | Protección de borrado y cifrado |
-| identity | Cognito con grupos admin y operator | Alta administrativa |
+| data | DynamoDB bajo demanda, pk y sk | Protección de borrado, PITR y cifrado |
+| identity | Cognito con grupos admin y operator | Alta administrativa, OAuth code, callback_url HTTPS de política y recurso app/read |
 | api | Lambda, API HTTP con JWT y logs de siete días | Activa identity y requiere artifact_sha256 en hexadecimal. El rol de ejecución y api.zip deben verificarse aparte antes de desplegar |
-| web | S3 privado y CloudFront con acceso firmado | Dominio predeterminado |
+| web | S3 privado versionado y CloudFront con acceso firmado | Dominio predeterminado |
 
-No se crean roles, claves, zonas DNS ni certificados. La integración web con la API, sus orígenes, los permisos del rol y el despliegue de la etapa requieren una revisión posterior por aplicación.
+No se crean roles, claves, zonas DNS ni certificados. Los permisos del rol y el origen de la redirección OAuth deben verificarse por aplicación. El cliente público usará PKCE y el dominio del pool debe estar disponible en la región. Esta plantilla emplea HTTP API v2 con etapa $default en una API exclusiva DEV. Se mantienen los recursos REST de #150. La publicación de cambios de rutas sería automática en esa etapa si se aprobara una futura implementación. No reutilizar esta configuración para PROD.
+
+Con web y api, CloudFront reenvía /api/* por HTTPS sin caché mediante las políticas administradas [CachingDisabled](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html) y [AllViewerExceptHostHeader](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html). GET /api/health es público. GET /api/me exige JWT y app/read, además de la validación del rol en Lambda. La etapa limita el ritmo a una solicitud por segundo con ráfaga de dos. Este control no garantiza un techo de gasto.
+
+La política de confianza solo debe incluir unreserved_concurrency tras comprobar la [concurrencia disponible](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html) en la cuenta y región. Si excede 100 se reserva una unidad para Lambda. Si falta o es insuficiente, la propuesta indica cero y añade un bloqueo. No desplegar ni considerar apta la API en tal caso. Volver a consultar la cuota antes de cualquier autorización. Nunca incrementarla automáticamente. Contabilizar en la estimación los costes de almacenamiento de versiones y PITR.
 
 ## Validación reproducible
 
@@ -39,6 +43,8 @@ export NAC_TF_MIRROR="$(mktemp -d)"
 npm ci --ignore-scripts
 npm run check
 npm test
+# Si el contrato de la plantilla web se encuentra en otro worktree
+NAC_TF_OPENAPI="$ruta_absoluta_openapi" node --test tests/core/terraform.test.mjs
 ```
 
 El ejecutor debe tener el binario, el espejo y las plantillas en solo lectura, con red saliente denegada. La prueba real se omite si faltan las dos rutas o alguna de ellas. El adaptador ejecuta init con backend desactivado y lockfile de solo lectura, validate, plan sin refresco y show JSON. El proveedor recibe marcadores fijos sin valor de autenticación. No se heredan las credenciales ni las opciones de la consola. Se usa una carpeta privada distinta por llamada, que se retira al terminar. Exigir disco temporal cifrado y limpieza del volumen al destruir el ejecutor en caso de caída abrupta.

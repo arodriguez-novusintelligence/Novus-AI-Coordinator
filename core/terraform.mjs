@@ -17,6 +17,9 @@ export async function designInfrastructure(actor, input, policy) {
   const { project, environment, plan_version } = input;
   check(typeof project === "string" && /^[a-z][a-z0-9-]{1,23}$/.test(project));
   check(positive(plan_version));
+  if (input.limit !== undefined) check(positive(input.limit) && input.limit <= 100);
+  if (input.cursor !== undefined)
+    check(typeof input.cursor === "string" && /^[a-f0-9]{64}$/.test(input.cursor));
   check(
     environment === "dev" && policy.environment === environment &&
     project === policy.project && plan_version === policy.plan_version &&
@@ -34,13 +37,27 @@ export async function designInfrastructure(actor, input, policy) {
   if (selected.has("api")) selected.add("identity");
   const services = [...selected].sort();
   const vars = { project, account: policy.account, region: policy.region };
+  if (selected.has("identity")) {
+    check(typeof policy.callback_url === "string" && policy.callback_url.length <= 512 &&
+      /^https:\/\/[a-z0-9.-]+\/[a-zA-Z0-9/_-]*$/.test(policy.callback_url) &&
+      URL.canParse(policy.callback_url));
+    vars.callback_url = policy.callback_url;
+  }
   if (selected.has("api")) {
+    // Solo una unidad si el cupo privado verificado mantiene 100 libres.
+    vars.lambda_reserve = positive(policy.unreserved_concurrency) &&
+      policy.unreserved_concurrency > 100 ? 1 : 0;
     check(typeof policy.artifact_sha256 === "string" && /^[a-f0-9]{64}$/.test(policy.artifact_sha256));
     vars.artifact_sha256 = Buffer.from(policy.artifact_sha256, "hex").toString("base64");
   }
   const sources = {};
   for (const file of ["main.tf", ".terraform.lock.hcl", ...services.map(f => f + ".tf")]) {
     sources[file] = await readFile(new URL("../templates/terraform/" + file, import.meta.url), "utf8");
+  }
+  if (selected.has("web") && !selected.has("api")) {
+    const web = sources["web.tf"].replace(/  # BEGIN_API[^]*?  # END_API\n/, "");
+    check(!web.includes("aws_apigatewayv2_api"), "INVALID_STATE");
+    sources["web.tf"] = web;
   }
   sources["terraform.tfvars.json"] = JSON.stringify(vars);
   const amounts = services.map(f => policy.monthly_usd_micros?.[f]);
@@ -50,7 +67,7 @@ export async function designInfrastructure(actor, input, policy) {
   return {
     sources, project, environment, plan_version, services,
     account: policy.account, region: policy.region, source_plan: policy.plan_hash,
-    budget: policy.budget_usd_micros, max_resources: policy.max_resources, cost,
+    lambda_reserve: vars.lambda_reserve ?? null, budget: policy.budget_usd_micros, max_resources: policy.max_resources, cost,
   };
 }
 
@@ -64,6 +81,7 @@ export function summarizePlan(design, plan, input) {
     ["delete,create", "replace"], ["create,delete", "replace"],
   ]);
   const changes = [];
+  const api_routes = [];
   for (const resource of plan.resource_changes) {
     const list = resource.change.actions;
     check(Array.isArray(list) && list.every(a => ["no-op","create","delete","update"].includes(a)), "INVALID_STATE");
@@ -71,6 +89,13 @@ export function summarizePlan(design, plan, input) {
     const action = actions.get(list.join(","));
     check(action && resource.mode === "managed" && typeof resource.address === "string" &&
       resource.address.startsWith("aws_") && resource.address.length <= 300, "INVALID_STATE");
+    if (resource.type === "aws_apigatewayv2_route" && action !== "delete") {
+      const after = resource.change.after;
+      api_routes.push({
+        key: after.route_key, auth: after.authorization_type,
+        scopes: after.authorization_scopes ?? [],
+      });
+    }
     changes.push({ action, resource: resource.address });
   }
   changes.sort((a,b) => a.resource < b.resource ? -1 : a.resource > b.resource ? 1 : 0);
@@ -78,6 +103,7 @@ export function summarizePlan(design, plan, input) {
   const plan_hash = digest({ design, changes });
   const destructive = changes.some(c => ["delete", "replace"].includes(c.action));
   const blockers = ["OFFLINE_ONLY", "APPROVAL_REQUIRED"];
+  if (design.lambda_reserve === 0) blockers.push("LAMBDA_QUOTA_UNVERIFIED_OR_LOW");
   if (destructive) blockers.push("DESTRUCTIVE");
   if (changes.length > design.max_resources) blockers.push("RESOURCE_LIMIT");
   if (cost === null) blockers.push("COST_UNKNOWN");
@@ -95,7 +121,7 @@ export function summarizePlan(design, plan, input) {
   return {
     output,
     audit: {
-      ...metadata, project, environment, plan_hash, blockers, changes,
+      ...metadata, project, environment, plan_hash, blockers, changes, api_routes,
       risk: destructive ? "critical" : "elevated", execution_authorized: false,
       estimate: output.estimate, horizon: "month", uncertainty: "unverified",
       mode: "offline-empty-state", template_hash: digest(sources),
