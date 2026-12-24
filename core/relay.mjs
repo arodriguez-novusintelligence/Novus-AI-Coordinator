@@ -107,7 +107,7 @@ export class Relay {
     }
     if (this.#busy || this.#current) return null;
     this.#busy = true;
-    const batch = core.tick(this.#project);
+    const batch = core.tick(this.#project, { waitForBudget: true });
     batch
       .catch(() => {})
       .finally(() => {

@@ -114,12 +114,12 @@ test("el transporte rechaza un origen inseguro, un 401 y redirecciones", async (
   });
 });
 
-function fixture(t) {
+function fixture(t, { now, tasks = { review: task } } = {}) {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "nac-worker-")));
   const dbPath = join(stateDir, "state.db");
   const policy = {
     approvers: ["owner"],
-    tasks: { review: task },
+    tasks,
     windowMs: 3600000,
     maxCalls: 1,
     maxPending: 1,
@@ -128,6 +128,7 @@ function fixture(t) {
   const core = new Coordinator({
     dbPath,
     projects: { demo: policy },
+    now,
     adapter: relay,
     verify: ({ result }) => relay.verified(result),
   });
@@ -186,6 +187,7 @@ function fixture(t) {
   const reason = () =>
     core.request(sender, "get_job", { project, job_id }).reason;
   return {
+    core, sender, human,
     reason,
     stateDir,
     job_id,
@@ -282,6 +284,59 @@ for (const failure of ["ECONNRESET", "INVALID_INPUT"]) {
   });
 }
 
+test("un cierre sin efectos conserva en cola la aprobación siguiente hasta renovar cuota", async (t) => {
+  let now = Date.now();
+  const f = fixture(t, {
+    now: () => now,
+    tasks: { review: task, next: { ...task, workspace: "next" } },
+  });
+  f.control("approve_job");
+  const first = f.relay.poll(f.core);
+  f.relay.finish({ ticket: first.ticket, status: "blocked", tokens: 0 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.reason(), "bridge_unavailable");
+  const { job_id } = f.core.request(f.sender, "submit_job", {
+    project, task_id: "next", idempotency_key: "two",
+  });
+  f.core.request(f.human, "approve_job", {
+    project, job_id, idempotency_key: "approve-next",
+  });
+  now += 3600000;
+  assert.equal(f.relay.poll(f.core), null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.core.request(f.sender, "get_job", { project, job_id }).status, "queued");
+  now++;
+  const next = f.relay.poll(f.core);
+  assert.equal(next.job_id, job_id);
+  f.relay.finish({ ticket: next.ticket, status: "blocked", tokens: 0 });
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
+test("reintenta el cierre blocked con el mismo ticket sin invocar el motor", async (t) => {
+  const f = fixture(t);
+  f.control("approve_job");
+  const attempts = [];
+  const worker = new CloudWorker({
+    config: f.config,
+    secrets: { codex: "test" },
+    invoke: async () => assert.fail(),
+    post: async (data) => {
+      if (data.op === "heartbeat") return { active: false };
+      if (data.op === "finish") {
+        attempts.push(data);
+        if (attempts.length < 3)
+          throw Object.assign(new Error(), { code: "ECONNRESET" });
+      }
+      return f.post(data);
+    },
+  });
+  await assert.rejects(worker.once(signal), { code: "LEASE_LOST" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts[0].status, "blocked");
+  assert.deepEqual(attempts, Array(3).fill(attempts[0]));
+  assert.equal(f.reason(), "bridge_unavailable");
+});
+
 test("inspect muestra límites y deniega más de una llamada por ventana", async (t) => {
   const f = fixture(t);
   const worker = new CloudWorker({
@@ -363,7 +418,13 @@ test("revocar una oferta impide invocar el motor aunque el ticket siga en memori
   assert.equal(f.status(), "blocked");
 });
 
-test("una propuesta de prueba pasa por QA sin entregar credenciales ni repetir la publicación", async (t) => {
+test("un corte aislado durante la publicación permite recuperar el latido", (t) =>
+  publicationTest(t, ["ECONNRESET"]));
+
+test("un 503 durante la publicación y 502 y 504 tras ella conservan el recibo", (t) =>
+  publicationTest(t, [503, 502, 504]));
+
+async function publicationTest(t, errors) {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "nac-worker-")));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   const change = {
@@ -490,12 +551,27 @@ test("una propuesta de prueba pasa por QA sin entregar credenciales ni repetir l
   assert.deepEqual(effects.splice(0), ["finish"]);
   t.mock.timers.enable({ apis: ["setInterval"] });
   let publishing = false;
-  let resets = 0;
+  const remaining = errors.slice(1);
+  const unavailable = transport(
+    { project, token: "x".repeat(43), url: "https://example.invalid/ops/worker" },
+    async () => {
+      const status = errors.shift();
+      if (typeof status === "string")
+        throw Object.assign(new Error(), { code: status });
+      return new Response("proxy", { status });
+    },
+  );
   const worker = new CloudWorker({
     ...opts,
     post: async (data) => {
-      if (publishing && data.op === "heartbeat" && resets++ === 0)
-        throw Object.assign(new Error(), { code: "ECONNRESET" });
+      if (publishing && data.op === "heartbeat" && errors.length)
+        return unavailable(data);
+      if (data.op === "finish") {
+        publishing = false;
+        assert.equal(data.status, "ok");
+        assert.equal(data.pr, "https://github.com/example/web/pull/1");
+        assert.equal(data.head, "b".repeat(40));
+      }
       return opts.post(data);
     },
     publish: async (payload, stop) => {
@@ -503,8 +579,7 @@ test("una propuesta de prueba pasa por QA sin entregar credenciales ni repetir l
       t.mock.timers.tick(3000);
       await new Promise((resolve) => setImmediate(resolve));
       stop.throwIfAborted();
-      publishing = false;
-      assert.equal(resets, 1);
+      assert.deepEqual(errors, remaining);
       effects.push("draft");
       assert.equal(payload.files.length, 3);
       return {
@@ -515,8 +590,9 @@ test("una propuesta de prueba pasa por QA sin entregar credenciales ni repetir l
   });
   assert.equal((await worker.once(signal)).status, "awaiting_attestation");
   await assert.rejects(worker.once(signal), { code: "EEXIST" });
+  assert.deepEqual(errors, []);
   assert.deepEqual(effects, ["qa", "draft", "finish"]);
-});
+}
 
 test("el latido exige que el aprobador siga admitido por el método habilitado", () => {
   const db = new DatabaseSync(":memory:");

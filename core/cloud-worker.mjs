@@ -44,6 +44,10 @@ export function transport({ url, project, token }, request = fetch) {
       },
       body: JSON.stringify(data),
     });
+    if ([502, 503, 504].includes(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      check(false, "WORKER_UNAVAILABLE");
+    }
     check(response.status !== 401, "WORKER_UNAUTHORIZED");
     return boundedJSON(response, 16384);
   };
@@ -148,6 +152,7 @@ function transient(error) {
   return (
     error.name === "TimeoutError" ||
     [
+      "WORKER_UNAVAILABLE",
       "ECONNRESET",
       "ECONNREFUSED",
       "ETIMEDOUT",
@@ -157,6 +162,18 @@ function transient(error) {
       "UND_ERR_CONNECT_TIMEOUT",
     ].includes(error.cause?.code ?? error.code)
   );
+}
+
+async function retryTransient(action, signal) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return await action();
+    } catch (error) {
+      if (!transient(error) || attempt >= 2) throw error;
+      await sleep(500 * (attempt + 1), undefined, { signal });
+    }
+  }
 }
 
 // Una instancia por proyecto y usuario de servicio. Nunca ejecutar texto del modelo.
@@ -274,11 +291,11 @@ export class CloudWorker {
         if (
           error.code !== "EEXIST" &&
           !lstatSync(dir, { throwIfNoEntry: false })
-        )
-          await this.post(
-            { op: "finish", ticket, status: "blocked", tokens: 0 },
-            AbortSignal.timeout(8000),
-          );
+        ) {
+          const close = AbortSignal.timeout(26000);
+          const blocked = { op: "finish", ticket, status: "blocked", tokens: 0 };
+          await retryTransient(() => this.post(blocked, close), close);
+        }
       } catch {
         // Sin confirmación, conservar la recuperación por caducidad.
       }
@@ -338,27 +355,16 @@ export class CloudWorker {
         at: this.now(),
       }),
     );
-    let publishing = false;
+    let publicationStarted = false;
     let pending;
-    const retryHeartbeat = async () => {
-      for (let attempt = 0; ; attempt++) {
-        stop.throwIfAborted();
-        try {
-          return await beat();
-        } catch (error) {
-          if (!transient(error) || attempt >= 2) throw error;
-          await sleep(500 * (attempt + 1), undefined, { signal: stop });
-        }
-      }
-    };
     const heartbeat = () =>
-      (pending ??= retryHeartbeat().finally(() => {
+      (pending ??= retryTransient(beat, stop).finally(() => {
         pending = undefined;
       }));
     const watch = setInterval(() => {
       if (pending) return;
       heartbeat().catch((error) => {
-        if (!publishing || !transient(error)) controller.abort();
+        if (!publicationStarted || !transient(error)) controller.abort();
       });
     }, 3000);
     try {
@@ -387,9 +393,9 @@ export class CloudWorker {
         save("proposal.json", JSON.stringify(payload));
         await this.qa(structuredClone(payload), stop);
         await heartbeat();
-        publishing = true;
+        // El latido periódico puede seguir pendiente al recibir el recibo.
+        publicationStarted = true;
         const publication = await this.publish(payload, stop);
-        publishing = false;
         const prefix = "https://github.com/" + t.repository + "/pull/";
         check(
           publication.pr.startsWith(prefix) &&
@@ -410,7 +416,13 @@ export class CloudWorker {
       };
       if (ok) save("review.txt", answer);
       save("result.json", JSON.stringify({ ...outcome, at: this.now() }));
-      await heartbeat();
+      // El relay valida el ticket. Un corte tras publicar no invalida el recibo.
+      try {
+        await heartbeat();
+      } catch (error) {
+        if (!receipt.pr || !transient(error)) throw error;
+        stop.throwIfAborted();
+      }
       await this.post({ op: "finish", ticket, ...outcome }, stop);
       return { job_id, engine, status: ok ? "awaiting_attestation" : "failed" };
     } finally {

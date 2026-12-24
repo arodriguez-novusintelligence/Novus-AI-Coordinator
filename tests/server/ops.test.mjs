@@ -118,6 +118,9 @@ test("HTTP local aislado: un antiguo token humano no da control y el tráfico an
   assert.equal(await post("/ops/worker", reader.token, "web"), 401);
   const inspect = { op: "inspect", catalog: createHash("sha256").update("{}").digest("hex") };
   assert.equal(await post("/ops/worker", worker, "demo", inspect), 200);
+  assert.equal(await post("/ops/worker", worker, "demo", {
+    op: "heartbeat", ticket: "absent", job_id: "absent",
+  }), 200);
   assert.equal(await post("/ops/worker", worker, "web", inspect), 401);
   assert.equal(await post("/ops/worker", reader.token, "demo", inspect), 401);
   assert.equal(await post("/ops/worker", worker, "demo", { ...inspect, op: "standby" }), 200);
