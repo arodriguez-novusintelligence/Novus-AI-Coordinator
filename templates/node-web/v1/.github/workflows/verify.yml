@@ -1,0 +1,93 @@
+name: Validar aplicación
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Examinar secretos del árbol de trabajo
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@v8.24.2
+          "$(go env GOPATH)/bin/gitleaks" dir . --redact
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      - run: npm run e2e
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        if: hashFiles('infra/**/*.tf') != ''
+        with:
+          terraform_version: 1.13.5
+      - name: Validar infraestructura opcional
+        if: hashFiles('infra/**/*.tf') != ''
+        run: |
+          terraform -chdir=infra fmt -check -recursive
+          terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra validate
+      - run: |
+          printf '%s' "$GITHUB_SHA" > dist/revision.txt
+          sha256sum dist/* api/* > checksums.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-${{ github.sha }}
+          path: |
+            dist/
+            api/
+            checksums.txt
+          retention-days: 7
+          if-no-files-found: error
+  preview:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.PREVIEW_DEV == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: DEV
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: preview-dev
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-${{ github.sha }}
+      - name: Verificar artefacto y vigencia
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(cat dist/revision.txt)" = "$GITHUB_SHA"
+          sha256sum --check checksums.txt
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.PREVIEW_ROLE_ARN }}
+          aws-region: ${{ vars.PREVIEW_REGION }}
+          allowed-account-ids: ${{ vars.PREVIEW_ACCOUNT }}
+      - name: Publicar y comparar los bytes servidos
+        env:
+          BUCKET: ${{ vars.PREVIEW_BUCKET }}
+          ORIGIN: ${{ vars.PREVIEW_ORIGIN }}
+        run: |
+          [[ "$ORIGIN" =~ ^https://[a-zA-Z0-9.-]+$ ]]
+          [[ "$BUCKET" =~ ^[a-z0-9.-]+$ ]]
+          key="previews/$GITHUB_SHA/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          aws s3 cp dist/ "s3://$BUCKET/$key/" --recursive --only-show-errors
+          for file in index.html main.js revision.txt; do
+            curl -fsS --max-time 20 "$ORIGIN/$key/$file" | cmp - "dist/$file"
+          done
+          curl -fsS --max-time 20 "$ORIGIN/api/health" | jq -e '.status == "ok"'
+          echo "Preview DEV verificada $ORIGIN/$key/index.html" >> "$GITHUB_STEP_SUMMARY"

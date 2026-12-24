@@ -1,0 +1,18 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "Servicio base", "version": "1.0.0"},
+  "components": {
+    "securitySchemes": {"jwt": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}},
+    "schemas": {
+      "Health": {"type": "object", "required": ["status"], "properties": {"status": {"type": "string", "enum": ["ok"]}}},
+      "Identity": {"type": "object", "required": ["subject", "role"], "properties": {"subject": {"type": "string"}, "role": {"type": "string", "enum":["admin", "operator"]}}}
+    }
+  },
+  "paths": {
+    "/api/health": {"get": {"responses": {"200": {"description": "Disponible", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}}}},
+    "/api/me": {"get": {"security": [{"jwt": []}], "description":"Requiere app/read y grupo admin u operator", "responses": {
+      "200": {"description": "Identidad", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Identity"}}}},
+      "401": {"description": "Sin autenticación"}, "403": {"description": "Sin permiso"}
+    }}}
+  }
+}
