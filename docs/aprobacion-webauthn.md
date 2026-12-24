@@ -41,7 +41,7 @@ JSON privado (`chmod 600`, propiedad del usuario del proceso), indicado en `NAC_
 ```
 
 - `origin` debe coincidir con el origen de `http.publicUrl`, y su host debe ser el rpId o un subdominio suyo.
-- `store` vive en un directorio `700`.
+- `store` vive en un directorio `700`. En operación (`loadWebauthn`) se rechaza `:memory:`, porque se perderían contadores, auditoría y retos consumidos al reiniciar. El almacén efímero solo se admite en pruebas.
 - `alg` es -7 (ES256, P-256) o -8 (EdDSA, Ed25519).
 - `label` es opcional, un alias técnico sin datos personales.
 
@@ -55,7 +55,7 @@ Variables del proceso `bin/nac-ops.mjs`:
 | `NAC_WEBAUTHN_ENROLL` | `1` solo durante el enrolamiento (sirve `/ops/enroll`) |
 | `NAC_TOUCH_BINDINGS` | se sigue necesitando: el digest de la plantilla revisada por tarea |
 
-Si solo se configura WebAuthn, las tareas `change` siguen exigiendo el perfil Touch ID (`allowChanges`). Habilitar cambios solo con WebAuthn requiere una decisión aparte.
+`buildWorkers` resuelve WebAuthn antes de validar `allowChanges`. Un proyecto queda habilitado si Touch ID o WebAuthn lo están (OR efectivo). Por eso un proyecto solo-WebAuthn puede ejecutar tareas `change` sin pin de Touch ID. La aprobación WebAuthn ofrece garantías equivalentes: firma NAC-v1, uso único, contador persistente y un aprobador fijado en `policy.approvers` que no sea cliente MCP. El acceso se deniega por defecto. Sin `NAC_CONTROL_ENABLED=1`, sin el método `webauthn` seleccionado o sin al menos una credencial válida de un aprobador del proyecto, el proyecto no queda habilitado y una tarea `change` impide el arranque. Cada worker expone `enabled`, `touch` (booleano) y `webauthn` (perfil con `credentials`, un `Map` cuyas entradas llevan `.approver`).
 
 Rutas que debería publicar el proxy cuando se active, y no antes:
 

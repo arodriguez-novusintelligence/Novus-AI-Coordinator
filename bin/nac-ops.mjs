@@ -1,11 +1,6 @@
 import { buildProbes, probeReply } from "../core/probe.mjs";
 import { control, describe, limiter } from "../core/presence.mjs";
-import {
-  approvalMethods,
-  buildApprovals,
-  challengeFor,
-  webauthnControl,
-} from "../server/webauthn-control.mjs";
+import { challengeFor, webauthnControl } from "../server/webauthn-control.mjs";
 import { approvalPage } from "../server/approval-page.mjs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -26,8 +21,10 @@ const host = new URL(cfg.http.publicUrl).host;
 const allowStatus = limiter();
 const allowControl = limiter(60);
 // Selección del método de aprobación: touch (por defecto), webauthn o ambos.
-const touchOn = approvalMethods(process.env.NAC_APPROVAL_METHODS).includes("touch");
-const approvals = buildApprovals(cfg, workers, process.env);
+// buildWorkers ya resolvió WebAuthn por proyecto (worker.webauthn) antes de validar allowChanges.
+const approvals = new Map(
+  [...workers].filter(([, w]) => w.webauthn).map(([project, w]) => [project, w.webauthn]),
+);
 // La página de aprobación solo existe si algún proyecto tiene WebAuthn habilitado; la de
 // enrolamiento, solo durante el registro presencial (NAC_WEBAUTHN_ENROLL=1). Ninguna recibe datos.
 const webauthnOn = approvals.size > 0;
@@ -66,7 +63,7 @@ const server = createServer(async (req, res) => {
     const project = req.headers["x-nac-project"] ?? primary;
     if (!Object.hasOwn(cfg.projects, project)) return send(403);
     const p = cfg.projects[project];
-    const { relay, hash, actorId, pin, bindings, enabled, core } =
+    const { relay, hash, actorId, pin, bindings, touch, core } =
       workers.get(project) ?? {};
     const webauthn = approvals.get(project);
     if (req.url.startsWith("/ops/webauthn/")) {
@@ -120,7 +117,7 @@ const server = createServer(async (req, res) => {
       }
     }
     if (req.url === "/ops/control") {
-      if (!enabled || !touchOn) return send(404);
+      if (!touch) return send(404);
       if (!allowControl({ id: "control" })) return send(429);
       if (
         req.headers.authorization !== undefined ||

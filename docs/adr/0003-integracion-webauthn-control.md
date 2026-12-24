@@ -34,7 +34,7 @@ El control existente (`core/presence.mjs`) ya define un mensaje canónico, NAC-v
 
 - No se añaden dependencias ni se cambia `package-lock.json`.
 - `/ops/control` (Touch ID) responde 404 si `touch` no está entre los métodos.
-- Las tareas `change` siguen exigiendo el perfil Touch ID (`allowChanges`). Habilitarlas solo con WebAuthn requiere otra decisión.
+- Las tareas `change` (`allowChanges`) se habilitan con Touch ID o con WebAuthn, porque ambos tienen garantías equivalentes (NAC-v1, uso único, contador persistente y aprobador fijado). WebAuthn se resuelve antes de validar los cambios. El acceso se deniega por defecto: sin una credencial válida configurada para un aprobador del proyecto, el proyecto no se habilita.
 - La activación en DEV exige estos pasos humanos: enrolar, publicar las rutas en el proxy, ensayar físicamente y revisar. Fusionar no activa nada.
 
 ## Alternativas descartadas

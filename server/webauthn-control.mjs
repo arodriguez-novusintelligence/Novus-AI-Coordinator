@@ -201,7 +201,11 @@ export function loadWebauthn(path) {
   check(typeof path === "string" && isAbsolute(path));
   const st = statSync(path);
   check(st.isFile() && st.uid === process.getuid() && (st.mode & 0o077) === 0);
-  return validateWebauthn(JSON.parse(readFileSync(path, "utf8")));
+  const wa = validateWebauthn(JSON.parse(readFileSync(path, "utf8")));
+  // En operación el almacén debe persistir: un almacén efímero perdería contadores, auditoría y
+  // retos consumidos al reiniciar. ":memory:" solo se admite en pruebas (validateWebauthn).
+  check(wa.store !== ":memory:");
+  return wa;
 }
 
 // Perfiles WebAuthn por proyecto para bin/nac-ops.mjs. Solo con NAC_CONTROL_ENABLED=1 y el método
@@ -215,14 +219,16 @@ export function approvalMethods(value = "touch") {
   );
   return methods;
 }
-export function buildApprovals(cfg, workers, env) {
+// projects: nombres de proyecto con perfil de worker (se resuelve antes de construir los workers).
+export function buildApprovals(cfg, projects, env) {
   const out = new Map();
   const methods = approvalMethods(env.NAC_APPROVAL_METHODS);
   if (env.NAC_CONTROL_ENABLED !== "1" || !env.NAC_WEBAUTHN_CONFIG || !methods.includes("webauthn")) return out;
   const wa = loadWebauthn(env.NAC_WEBAUTHN_CONFIG);
   check(wa.origin === new URL(cfg.http.publicUrl).origin);
   const store = openApprovalStore(wa.store);
-  for (const project of workers.keys()) {
+  for (const project of projects) {
+    if (!Object.hasOwn(cfg.projects, project)) continue;
     const p = cfg.projects[project];
     const credentials = new Map(
       [...wa.credentials].filter(
