@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Lifecycle, lifecycleOperations } from "../../core/lifecycle.mjs";
@@ -60,3 +61,38 @@ test("rechaza otras versiones, planes obsoletos y entornos distintos de DEV", as
   input.plan.scope = "Cambio";
   assert.throws(() => scaffold(input), {code: "STALE_PLAN"});
 });
+
+test("la API generada pasa sus pruebas sin instalar paquetes en la copia", async t => {
+  const root = mkdtempSync(join(tmpdir(), "nac-api-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dest = join(root, "preview");
+  scaffold(await status(), dest);
+  // No heredar NODE_TEST_CONTEXT, tokens ni configuración del proceso padre.
+  const options = { cwd: dest, env: {}, timeout: 30000, encoding: "utf8" };
+  for (const file of ["api/index.mjs", "build.mjs", "tests/browser.mjs"])
+    execFileSync(process.execPath, ["--check", file], options);
+  execFileSync(process.execPath, ["--test", "tests/api.test.mjs"], options);
+});
+
+const infra = process.env.NAC_TERRAFORM_TEMPLATE ?? "templates/terraform";
+if (process.env.NAC_TERRAFORM_TEMPLATE || existsSync(infra)) {
+  test("las rutas y permisos de API Gateway coinciden con OpenAPI", () => {
+    const read = file => readFileSync(join(infra, file), "utf8");
+    const api = read("api.tf");
+    const { paths } = JSON.parse(readFileSync("templates/node-web/v1/api/openapi.json"));
+    const blocks = [...api.matchAll(/resource "aws_apigatewayv2_route" "[^"]+" \{([\s\S]*?)\n\}/g)];
+    const routes = new Map(blocks.map(([, body]) => [body.match(/route_key\s*=\s*"([^"]+)"/)?.[1], body]));
+    const expected = Object.entries(paths).flatMap(([path, ops]) =>
+      Object.keys(ops).map(method => method.toUpperCase() + " " + path));
+    assert.deepEqual([...routes.keys()].sort(), expected.sort());
+    assert.equal(routes.size, blocks.length);
+    assert.match(routes.get("GET /api/health"), /authorization_type\s*=\s*"NONE"/);
+    const me = routes.get("GET /api/me");
+    assert.match(me, /authorization_type\s*=\s*"JWT"/);
+    assert.match(me, /authorization_scopes\s*=\s*\["app\/read"\]/);
+    assert.match(read("identity.tf"), /identifier\s*=\s*"app"/);
+    assert.match(read("identity.tf"), /scope_name\s*=\s*"read"/);
+    assert.match(api, /name\s*=\s*"\$default"/);
+    assert.match(read("web.tf"), /path_pattern\s*=\s*"\/api\/\*"/);
+  });
+}
