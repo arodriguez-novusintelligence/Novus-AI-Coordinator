@@ -260,14 +260,17 @@ export class Coordinator {
       this.#controllers.get(result.job_id)?.abort();
     return result;
   }
-  recoverExpired() {
-    this.#store.tx(() => this.#recover(this.#now()));
+  recoverExpired(project) {
+    check(Object.hasOwn(this.#projects, project));
+    this.#store.tx(() => this.#recover(this.#now(), project));
   }
-  #recover(now) {
+  #recover(now, project = null) {
     const s = this.#store;
     for (const j of s.all(
-      "SELECT * FROM jobs WHERE status IN ('claimed','running','cancelling') AND expires<=?",
+      "SELECT * FROM jobs WHERE status IN ('claimed','running','cancelling') AND expires<=? AND (? IS NULL OR project=?)",
       now,
+      project,
+      project,
     )) {
       if (j.status === "claimed")
         this.#change(j.job_id, "queued", "lease_recovered");

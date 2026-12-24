@@ -11,7 +11,7 @@ export function cloudStatus({
   bindings,
   policy,
   actorId,
-  touch = true,
+  touch = false,
   webauthn,
 }) {
   if (data.op === "inspect" || data.op === "standby") {
@@ -25,12 +25,14 @@ export function cloudStatus({
     const matches = data.catalog === digest(catalog);
     if (data.op === "standby") {
       check(matches && enabled);
-      core.recoverExpired();
+      core.recoverExpired(project);
       relay.last = Date.now();
     }
     return {
       project,
-      enabled: !!enabled,
+      enabled: !!enabled && policy.maxCalls === 1,
+      maxCalls: policy.maxCalls,
+      windowMs: policy.windowMs,
       queued: !!db
         .prepare(
           "SELECT 1 FROM jobs WHERE project=? AND status='queued' LIMIT 1",
@@ -52,7 +54,7 @@ export function cloudStatus({
     !!row &&
     row.expires > Date.now() &&
     policy.approvers.includes(row.approval) &&
-    ((touch && row.approval === actorId) ||
+    ((touch === true && row.approval === actorId) ||
       (webauthn?.credentials instanceof Map &&
         [...webauthn.credentials.values()].some(
           (c) => c.approver === row.approval,

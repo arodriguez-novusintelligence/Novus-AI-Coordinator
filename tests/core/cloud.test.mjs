@@ -180,9 +180,22 @@ function fixture(t) {
       bindings,
       policy,
       actorId: "owner",
+      touch: true,
     });
   };
-  return { stateDir, job_id, submit, config, post, status, control, relay };
+  const reason = () =>
+    core.request(sender, "get_job", { project, job_id }).reason;
+  return {
+    reason,
+    stateDir,
+    job_id,
+    submit,
+    config,
+    post,
+    status,
+    control,
+    relay,
+  };
 }
 
 test("SQLite real con motor controlado, autorización, heartbeat y entrega única tras reinicio", async (t) => {
@@ -239,6 +252,96 @@ test("SQLite real con motor controlado, autorización, heartbeat y entrega únic
   await assert.rejects(replay.once(signal), { code: "EEXIST" });
   assert.equal(calls, 1);
 });
+
+for (const failure of ["ECONNRESET", "INVALID_INPUT"]) {
+  test("cierra sin efectos tras poll ante " + failure, async (t) => {
+    const f = fixture(t);
+    f.control("approve_job");
+    let calls = 0;
+    const finishes = [];
+    const worker = new CloudWorker({
+      config: f.config,
+      secrets: { codex: "test" },
+      invoke: async () => calls++,
+      post: async (data) => {
+        if (data.op === "heartbeat")
+          throw Object.assign(new Error(), { code: "ECONNRESET" });
+        if (data.op === "finish") finishes.push([data.status, data.tokens]);
+        const r = await f.post(data);
+        if (data.op === "poll" && failure === "INVALID_INPUT")
+          r.offer.binding = "incorrecto";
+        return r;
+      },
+    });
+    await assert.rejects(worker.once(signal), { code: failure });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(finishes, [["blocked", 0]]);
+    assert.equal(calls, 0);
+    assert.equal(f.status(), "blocked");
+    assert.equal(f.reason(), "bridge_unavailable");
+  });
+}
+
+test("inspect muestra límites y deniega más de una llamada por ventana", async (t) => {
+  const f = fixture(t);
+  const worker = new CloudWorker({
+    config: f.config,
+    post: async (data) => ({ ...(await f.post(data)), maxCalls: 2 }),
+  });
+  const r = await worker.inspect(signal);
+  assert.equal(r.maxPromptBytes, 6);
+  assert.equal(r.maxOutputTokensPerWindow, 160);
+  assert.equal(r.enabled, false);
+  await assert.rejects(worker.once(signal), { code: "CONTROL_DISABLED" });
+});
+
+for (const failures of [1, 3]) {
+  test(
+    "durante invoke limita los reintentos de red: " + failures,
+    async (t) => {
+      t.mock.timers.enable({ apis: ["setInterval"] });
+      const f = fixture(t);
+      f.control("approve_job");
+      let beats = 0,
+        calls = 0;
+      const worker = new CloudWorker({
+        config: f.config,
+        secrets: { codex: "test" },
+        post: async (data) => {
+          if (data.op === "heartbeat" && ++beats > 1 && beats <= failures + 1)
+            throw new TypeError("fetch failed", {
+              cause: { code: "ECONNRESET" },
+            });
+          return f.post(data);
+        },
+        invoke: async (_, key, stop) => {
+          calls++;
+          t.mock.timers.tick(3000);
+          await new Promise((resolve) => setImmediate(resolve));
+          stop.throwIfAborted();
+          return { answer: "apto", tokens: 1, cost_micros: null };
+        },
+      });
+      if (failures === 1) {
+        assert.equal(
+          (await worker.once(signal)).status,
+          "awaiting_attestation",
+        );
+        f.relay.attest(
+          f.job_id,
+          JSON.parse(readFileSync(join(f.stateDir, f.job_id, "result.json")))
+            .evidence,
+        );
+      } else {
+        await assert.rejects(worker.once(signal), { name: "TypeError" });
+        assert.equal(beats, 4);
+        f.control("revoke_job");
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(calls, 1);
+    },
+  );
+}
 
 test("revocar una oferta impide invocar el motor aunque el ticket siga en memoria", async (t) => {
   const f = fixture(t);
@@ -316,7 +419,14 @@ test("una propuesta de prueba pasa por QA sin entregar credenciales ni repetir l
     secrets: { codex: "test" },
     post: async (data) => {
       if (data.op === "inspect")
-        return { project, matches: true, enabled: true, queued: true };
+        return {
+          project,
+          matches: true,
+          enabled: true,
+          queued: true,
+          maxCalls: 1,
+          windowMs: 3600000,
+        };
       if (data.op === "poll") return { offer };
       if (data.op === "heartbeat") return { active: true };
       effects.push(data.op);
@@ -350,9 +460,51 @@ test("una propuesta de prueba pasa por QA sin entregar credenciales ni repetir l
   await assert.rejects(new CloudWorker(opts).once(signal), {
     code: "NO_PUBLISHER",
   });
+  let checks = 0,
+    now = Date.now() - 600000;
+  const waiting = new CloudWorker({
+    ...opts,
+    now: () => now,
+    publish: async () => assert.fail(),
+    preflight: async () => checks++,
+    post: async (data) =>
+      data.op === "poll" ? { offer: null } : opts.post(data),
+  });
+  for (let i = 0; i < 40; i++) {
+    await waiting.once(signal);
+    now += 15000;
+  }
+  assert.equal(checks, 1);
+  await waiting.once(signal);
+  assert.equal(checks, 2);
+  let attempts = 0;
+  const stale = new CloudWorker({
+    ...opts,
+    publish: async () => assert.fail(),
+    preflight: async () => {
+      if (++attempts === 2)
+        throw Object.assign(new Error(), { code: "STALE_BASE" });
+    },
+  });
+  await assert.rejects(stale.once(signal), { code: "STALE_BASE" });
+  assert.deepEqual(effects.splice(0), ["finish"]);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let publishing = false;
+  let resets = 0;
   const worker = new CloudWorker({
     ...opts,
-    publish: async (payload) => {
+    post: async (data) => {
+      if (publishing && data.op === "heartbeat" && resets++ === 0)
+        throw Object.assign(new Error(), { code: "ECONNRESET" });
+      return opts.post(data);
+    },
+    publish: async (payload, stop) => {
+      publishing = true;
+      t.mock.timers.tick(3000);
+      await new Promise((resolve) => setImmediate(resolve));
+      stop.throwIfAborted();
+      publishing = false;
+      assert.equal(resets, 1);
       effects.push("draft");
       assert.equal(payload.files.length, 3);
       return {
@@ -389,9 +541,9 @@ test("el latido exige que el aprobador siga admitido por el método habilitado",
       policy: { tasks: { review: task }, approvers: ["owner"] },
       actorId: "owner",
       enabled: true,
-      touch: false,
     };
     assert.equal(cloudStatus(input).active, false);
+    input.touch = false;
     input.webauthn = {
       credentials: new Map([["fixture", { approver: "other" }]]),
     };

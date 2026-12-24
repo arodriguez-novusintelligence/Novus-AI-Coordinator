@@ -116,6 +116,8 @@ const server = createServer(async (req, res) => {
     if (probe) return send(200, probeReply(probe, req.headers.authorization, data));
     if (["inspect", "heartbeat", "standby"].includes(data.op))
       return send(200, cloudStatus({
+        // El perfil actual solo habilita Touch. Un método explícito del perfil prevalece.
+        touch: enabled && !!pin && !!actorId,
         ...workers.get(project), data, project, db, policy: p,
       }));
     if (data.op === "poll") {

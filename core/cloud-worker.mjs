@@ -144,8 +144,25 @@ export async function freshBase(t, signal, request = fetch) {
   );
 }
 
+function transient(error) {
+  return (
+    error.name === "TimeoutError" ||
+    [
+      "ECONNRESET",
+      "ECONNREFUSED",
+      "ETIMEDOUT",
+      "EAI_AGAIN",
+      "ENETUNREACH",
+      "UND_ERR_SOCKET",
+      "UND_ERR_CONNECT_TIMEOUT",
+    ].includes(error.cause?.code ?? error.code)
+  );
+}
+
 // Una instancia por proyecto y usuario de servicio. Nunca ejecutar texto del modelo.
 export class CloudWorker {
+  #nextBase = 0;
+  #baseReady = false;
   constructor({
     config,
     post,
@@ -172,10 +189,26 @@ export class CloudWorker {
       r.project === this.cfg.project && r.matches === true,
       "CATALOG_MISMATCH",
     );
+    let maxPromptBytes = 0,
+      maxOutputTokens = 0;
+    for (const b of Object.values(this.cfg.bindings)) {
+      validateModel(b);
+      maxPromptBytes = Math.max(maxPromptBytes, Buffer.byteLength(b.prompt));
+      maxOutputTokens = Math.max(maxOutputTokens, b.maxOutput);
+    }
     return {
       project: r.project,
       matches: true,
-      enabled: r.enabled === true,
+      enabled: r.enabled === true && r.maxCalls === 1,
+      maxCalls: r.maxCalls,
+      windowMs: r.windowMs,
+      maxPromptBytes,
+      maxOutputTokens,
+      maxOutputTokensPerWindow:
+        positive(r.maxCalls) &&
+        Number.isSafeInteger(r.maxCalls * maxOutputTokens)
+          ? r.maxCalls * maxOutputTokens
+          : null,
       queued: r.queued === true,
     };
   }
@@ -185,7 +218,6 @@ export class CloudWorker {
     check(c.enabled === true && inspection.enabled, "CONTROL_DISABLED");
     privatePath(c.stateDir, true);
     for (const b of Object.values(c.bindings)) {
-      validateModel(b);
       check(
         this.secrets[b.engine] &&
           positive(b.maxOutput) &&
@@ -213,15 +245,53 @@ export class CloudWorker {
         await this.post({ op: "standby", catalog: this.catalog }, signal);
         return { status: "idle" };
       }
-      await this.preflight(changes[0].task, signal);
+      // Solo se reutiliza el filtro previo al poll, nunca la autorización para invocar.
+      if (this.now() >= this.#nextBase) {
+        this.#nextBase = this.now() + 600000;
+        this.#baseReady = false;
+        await this.preflight(changes[0].task, signal);
+        this.#baseReady = true;
+      }
+      if (!this.#baseReady) return { status: "idle" };
     }
     const { offer } = await this.post({ op: "poll" }, signal);
     if (offer === null) return { status: "idle" };
+    const { job_id, ticket } = offer;
+    check(
+      typeof job_id === "string" &&
+        uuid.test(job_id) &&
+        typeof ticket === "string" &&
+        uuid.test(ticket),
+    );
+    const dir = join(c.stateDir, job_id);
+    let prepared;
+    try {
+      prepared = await this.#prepare(offer, signal);
+      mkdirSync(dir, { mode: 0o700 });
+    } catch (error) {
+      // Un intento previo podría haber producido efectos. Solo ENOENT permite cerrar.
+      try {
+        if (
+          error.code !== "EEXIST" &&
+          !lstatSync(dir, { throwIfNoEntry: false })
+        )
+          await this.post(
+            { op: "finish", ticket, status: "blocked", tokens: 0 },
+            AbortSignal.timeout(8000),
+          );
+      } catch {
+        // Sin confirmación, conservar la recuperación por caducidad.
+      }
+      throw error;
+    }
+    return this.#run(offer, dir, prepared);
+  }
+  async #prepare(offer, signal) {
+    const c = this.cfg;
     const { job_id, task_id, project, engine, ticket, deadline } = offer;
     check(
       project === c.project &&
-        uuid.test(job_id) &&
-        uuid.test(ticket) &&
+        typeof task_id === "string" &&
         Object.hasOwn(c.bindings, task_id) &&
         Number.isSafeInteger(deadline),
     );
@@ -244,16 +314,17 @@ export class CloudWorker {
       controller.signal,
       AbortSignal.timeout(remaining),
     ]);
-    const heartbeat = async () => {
+    const beat = async () => {
       const r = await this.post({ op: "heartbeat", ticket, job_id }, stop);
       check(r.active === true, "LEASE_LOST");
       stop.throwIfAborted();
     };
     if (t.kind === "change") await this.preflight(t, stop);
-    await heartbeat();
-    const dir = join(c.stateDir, job_id);
-    // Crear exclusivamente antes del primer efecto externo. No repetir tras una caída.
-    mkdirSync(dir, { mode: 0o700 });
+    await beat();
+    return { controller, stop, beat, b, t };
+  }
+  async #run(offer, dir, { controller, stop, beat, b, t }) {
+    const { job_id, task_id, project, engine, ticket, deadline } = offer;
     const save = (name, data) =>
       writeFileSync(join(dir, name), data, { flag: "wx", mode: 0o600 });
     save(
@@ -267,17 +338,28 @@ export class CloudWorker {
         at: this.now(),
       }),
     );
-    let busy = false;
-    const watch = setInterval(async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        await heartbeat();
-      } catch {
-        controller.abort();
-      } finally {
-        busy = false;
+    let publishing = false;
+    let pending;
+    const retryHeartbeat = async () => {
+      for (let attempt = 0; ; attempt++) {
+        stop.throwIfAborted();
+        try {
+          return await beat();
+        } catch (error) {
+          if (!transient(error) || attempt >= 2) throw error;
+          await sleep(500 * (attempt + 1), undefined, { signal: stop });
+        }
       }
+    };
+    const heartbeat = () =>
+      (pending ??= retryHeartbeat().finally(() => {
+        pending = undefined;
+      }));
+    const watch = setInterval(() => {
+      if (pending) return;
+      heartbeat().catch((error) => {
+        if (!publishing || !transient(error)) controller.abort();
+      });
     }, 3000);
     try {
       const result = await this.invoke(
@@ -305,7 +387,9 @@ export class CloudWorker {
         save("proposal.json", JSON.stringify(payload));
         await this.qa(structuredClone(payload), stop);
         await heartbeat();
+        publishing = true;
         const publication = await this.publish(payload, stop);
+        publishing = false;
         const prefix = "https://github.com/" + t.repository + "/pull/";
         check(
           publication.pr.startsWith(prefix) &&

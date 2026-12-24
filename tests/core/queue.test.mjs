@@ -254,6 +254,25 @@ test("cancelación y timeout no reejecutan acciones de resultado incierto", asyn
     assert.deepEqual(await q.tick(), []);
   }
 });
+test("standby solo recupera reservas caducadas de su proyecto", async (t) => {
+  let now = 1000;
+  const gate = Promise.withResolvers();
+  const { q } = fixture(t, {
+    projects: { sample: project, other: project },
+    now: () => now,
+    adapter: { execute: () => gate.promise },
+  });
+  const a = submit(q);
+  const running = q.tick();
+  now += 2000;
+  q.recoverExpired("other");
+  assert.equal(lookup(q, a).status, "running");
+  q.recoverExpired("sample");
+  assert.equal(lookup(q, a).reason, "outcome_unknown");
+  gate.resolve({ status: "ok" });
+  await running;
+});
+
 test("recuperación desde otra conexión al expirar el lease", async (t) => {
   let now = 1000;
   const gate = Promise.withResolvers();
