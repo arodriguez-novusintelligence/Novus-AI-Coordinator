@@ -1,21 +1,21 @@
 # Lightsail DEV · actualización con ejecución cerrada
 
 **Tarea 21 bloqueada.** Procedimiento futuro para el Lightsail existente. Base revisada de main
-`b85fc1efb833a6a292c0a1e795f2e2751daa8a48`. Instalar el código de #156, #155 y #158
+`b85fc1efb833a6a292c0a1e795f2e2751daa8a48`. Revisar el diff completo desde el SHA desplegado en DEV hasta ese objetivo (incluidos #150, #155, #156, #157, #158, #160 y demás cambios que entren en el intervalo)
 y arrancar únicamente los servicios existentes de MCP y operaciones detrás de Caddy.
 Quedan fuera D08, PROD, envíos, motores, publicación, enrolamiento y cambios en consumidores.
 
 ## Qué requiere una persona
 
 1. Un administrador confirma la instancia y obtiene acceso SSH o consola con sudo y una segunda vía de recuperación. Verifica la identidad del host por canal independiente. Sin ese acceso, parar aquí.
-2. Antes de modificar DEV, obtener y conservar la aprobación humana verificable de [SECURITY.md](../SECURITY.md) para el SHA completo, destino, ventana, parada de sondeos, cambios privados y reversión. Verificar la firma con una clave ya acreditada de Touch ID o passkey por canal independiente. Si falta ese mecanismo, seguir bloqueado. Ni un PR ni el propio despliegue sirven de autorización.
+2. Antes de modificar DEV, obtener y conservar la aprobación humana verificable de [SECURITY.md](../SECURITY.md) para ambos SHA completos, todo el diff inventariado, destino, ventana, parada de sondeos, cambios privados y reversión. La primera aprobación exige Touch ID ya acreditado por canal independiente. La passkey del paso 4 solo se podrá enrolar después del despliegue y no puede autorizarlo retroactivamente. Si falta ese mecanismo, seguir bloqueado. Ni un PR ni el propio despliegue sirven de autorización.
 3. El administrador custodia copias, instala los ficheros privados, valida permisos, rota la credencial del relay al cambiar de identidad y acepta o revierte la actualización según las comprobaciones siguientes. Registrar en privado responsable, instante, SHA previo y nuevo, verificaciones y tiempos. Publicar solo resultados saneados.
 4. **Otra ventana y autorización** para que el titular enrole físicamente la passkey, compruebe el origen y verifique la credencial fuera de los agentes. Seguir [enrolamiento y revocación](aprobacion-webauthn.md). Probar aprobación, cancelación, caducidad, reutilización y revocación en dos plataformas. Retirar la ruta y la variable temporales. Revisar antes de habilitar control.
 5. **Otra decisión humana** para asignar cuenta de API, modelo, cuota y presupuesto, entregar al worker solo `OPENAI_API_KEY` o `ANTHROPIC_API_KEY` mediante gestor de secretos y autorizar el relevo por proyecto. Para publicar hacen falta además la identidad GitHub limitada, QA aislada, emisores independientes y permisos firmados por propuesta. Aprobar cada trabajo y atestar cada resultado por separado. Sin estas garantías mantener los servicios cerrados.
 
 ## Preparación fuera de DEV
 
-En un clon limpio de confianza con Node ≥22.13 y npm, comprobar la revisión y preparar el archivo.
+Antes de solicitar la aprobación del paso 2, obtener del inventario de solo lectura el SHA completo realmente desplegado en DEV y asignarlo a `previo`. Si falta o no coincide con el código instalado, parar. En un clon limpio de confianza con Node ≥22.13 y npm, comprobar la revisión y preparar el archivo.
 Si main ha cambiado, detenerse y revisar el nuevo diff antes de pedir otra aprobación.
 
 ```sh
@@ -25,6 +25,11 @@ git fetch origin main
 test "$(git rev-parse origin/main)" = "$sha"
 test "$(git rev-parse HEAD)" = "$sha"
 test -z "$(git status --porcelain)"
+test "$(git rev-parse --verify "${previo:?}^{commit}")" = "$previo"
+git merge-base --is-ancestor "$previo" "$sha"
+git log --merges --oneline "$previo..$sha"
+git diff --stat "$previo" "$sha"
+git diff "$previo" "$sha"
 npm ci --ignore-scripts
 npm run check
 npm test
@@ -40,9 +45,14 @@ node bin/nac-check-disabled.mjs < config/cloud-disabled.example.json
 node --test tests/core/check-disabled.test.mjs
 ```
 
-Salida 0 para la plantilla cerrada, 1 ante rechazo. Solo comprueba estructura, política de revisión,
-modelo y bloqueos del JSON de ejemplo. Admite caducidad cero y exige el marcador del token.
-No introducir secretos. No verifica el host, systemd, Caddy, credenciales ni la disponibilidad del modelo.
+Revisar también los cambios sin merge. Si cambia cualquiera de los SHA, repetir inventario y aprobación.
+El verificador devuelve 0 si se cumple el cierre y 1 ante rechazo. Sin argumentos exige el marcador
+del token y la ruta de ejemplo. Admite caducidad cero. Para una futura configuración privada
+desactivada, el custodio puede ejecutar localmente `node bin/nac-check-disabled.mjs --cloud < /etc/nac-cloud/cloud.json`
+desde el checkout revisado, sin trazas ni copias al repositorio. Comprueba formato del token,
+ruta absoluta normalizada, política de revisión, modelo y bloqueos. No autentica la credencial,
+accede al estado ni verifica permisos, host, systemd, Caddy o disponibilidad del modelo.
+No provisionar credenciales en este corte.
 
 ## Inventario y parada autorizada
 
@@ -50,8 +60,8 @@ Los nombres `nac-server`, `nac-ops`, `nac-cloud` y `nac-publisher` y rutas de ab
 convenciones del procedimiento. Mapearlos a las unidades y rutas existentes antes de operar.
 No crear duplicados. Si faltan servicios base o no se puede aislar su estado, parar.
 
-1. En Linux comprobar `node -v`, `command -v node`, `systemctl --version`, `caddy version`, `timedatectl status`, `df -h`, `free -h` y `ss -lntp`. Exigir reloj sincronizado, disco para dos versiones y copia, memoria medida suficiente, SQLite local persistente, HTTPS válido y puertos 8787/8788 solo en loopback. Revisar firewall y salida por uid, denegar metadatos de instancia y acceso de agentes a administración. Verificar la salud de partida como abajo.
-2. Inspeccionar en privado `systemctl cat` de las unidades, sus drop-ins, EnvironmentFile, timers, sockets, supervisor anterior, rutas reales, uid, grupos, OAuth y Caddyfile. No volcar valores en tickets. Anotar destino de `readlink -f /opt/nac/current`. Este procedimiento presupone un enlace administrado por root. Si la instalación difiere, acordar primero la adaptación y su reversión.
+1. En Linux comprobar `node -v`, `command -v node`, `systemctl --version`, `caddy version`, `timedatectl status`, `df -h`, `free -h` y `ss -lntp`. Exigir Node ≥22.13 y la misma versión mayor que en preparación, también en el ejecutable de las unidades. Exigir reloj sincronizado, disco para dos versiones y copia, memoria medida suficiente, SQLite local persistente, HTTPS válido y puertos 8787/8788 solo en loopback. Revisar firewall y salida por uid, denegar metadatos de instancia y acceso de agentes a administración. Verificar la salud de partida como abajo.
+2. Inspeccionar en privado `systemctl cat` de las unidades, sus drop-ins, EnvironmentFile, timers, sockets, supervisor anterior, rutas reales, uid, grupos, OAuth y Caddyfile. No volcar valores en tickets. Reconfirmar el SHA desplegado contra `previo` antes de la parada. Anotar destino de `readlink -f /opt/nac/current`. Este procedimiento presupone un enlace administrado por root. Si la instalación difiere, acordar primero la adaptación y su reversión.
 3. Poner en mantenimiento el tráfico de escritura y parar el sondeo previo incluido el Mac. Comprobar cola, leases y ausencia de trabajos activos, pendientes o inciertos mediante el cliente autenticado. Si hay alguno, detener la migración y reconciliar. Mantener el acceso de mantenimiento hasta aceptar la versión.
 4. Parar `systemctl stop nac-ops nac-server`. Con todos los escritores detenidos, guardar en almacenamiento cifrado restringido la versión anterior, configuración, panel, Caddyfile, unidades y estado completo (SQLite y sus ficheros WAL/SHM si existen, contadores y auditoría incluidos). Verificar restauración en copia aislada y `PRAGMA integrity_check` igual a `ok`. Conservar el original.
 
@@ -81,6 +91,10 @@ con `install -d -m 0700 -o USUARIO -g GRUPO RUTA`. No reasignar estado existente
   no sirve para ops. Para el perfil primario usar solo tareas `review` elevadas, sin reintentos,
   con `engine` y revisión fija de 40 hex, `maxCalls=1`, `maxPending=1` y ventana aprobada.
   Cada `projects[proyecto].tasks[id]` debe coincidir con `bindings[id].task`.
+  Retirar todos los perfiles de envío. Ningún cliente de ningún proyecto puede tener permisos
+  de `WRITE_OPERATIONS` ni de `LIFECYCLE_WRITES`. Omitir el bloque `lifecycle` por completo.
+  El relay se crea siempre y un `submit_job` aceptado dejaría un trabajo sin ejecutor.
+  Cualquier apertura requiere otra decisión humana.
   Si hay otros perfiles o sondas, revisar su continuidad antes del corte. Un perfil de worker
   con `change` impide iniciar ops con control cerrado. Nunca abrir control para resolverlo.
 - Archivos EnvironmentFile de systemd propiedad root 0600. En `/etc/nac/server.env`
@@ -201,6 +215,16 @@ route {
 }
 ```
 
+Antes de arrancar y de nuevo en aceptación, comprobar sin red el `server.json` efectivo
+desde una copia revisada de este runbook y sus módulos, fuera del archivo de la versión objetivo.
+Ejecutar como lector autorizado en el host, sin trazas. El ejemplo genérico incluye un permiso
+de envío y debe fallar. Exigir salida 0 y exactamente los tres recuentos a cero. Si falla, parar.
+
+```sh
+node bin/nac-check-disabled.mjs --server < /etc/nac/server.json
+# {"queueWrites":0,"lifecycleWrites":0,"lifecycleBlocks":0}
+```
+
 Validar el orden efectivo con `caddy adapt` en privado. Si la versión instalada no admite
 estas directivas o el panel absorbe las rutas cerradas, parar. En la sesión administrativa
 con `sha` fijado al valor aprobado, ejecutar solo tras comprobar la copia y el cierre.
@@ -223,7 +247,7 @@ systemctl start nac-ops
 
 ## Aceptación antes de retirar mantenimiento
 
-Comprobar individualmente `systemctl is-active` de nac-server, nac-ops y caddy (active),
+Repetir la verificación `--server` y exigir los tres ceros. Comprobar individualmente `systemctl is-active` de nac-server, nac-ops y caddy (active),
 `ss -lntp`, ausencia de procesos cloud/publication y `test ! -e /run/nac-publisher/publish.sock`.
 Repetir comprobación de máscaras. Desde el host, con `host` igual a la autoridad de
 `http.publicUrl` sin esquema y acceso de mantenimiento autorizado, ejecutar sin tokens ni
@@ -276,7 +300,12 @@ Conservar máscaras y sondeos detenidos. Si hay efectos inciertos, bloquear y re
 con proveedor, Git y cola antes de reintentar. No borrar marcadores ni repetir solicitudes.
 
 1. `systemctl stop nac-ops nac-server`. Conservar una copia consistente del estado actual.
-2. Restaurar unidades y configuración previa revisadas sin recuperar tokens revocados ni abrir control.
+2. Restaurar solo código, unidades y configuración compatible con los cierres. No copiar el
+   `ops.env` anterior. Conservar el nuevo `NAC_WORKER_HASH` o rotarlo a otro cuyo token no se
+   entregue. Nunca restaurar el hash del token revocado del Mac. Mantener control y perfiles
+   de escritura cerrados y repetir `--server` antes de arrancar. Conservar los manejadores
+   `@relay` y `@closed` y su orden efectivo. Nunca restaurar un Caddyfile que omita esos cierres.
+   Si la versión anterior no permite mantenerlos, seguir en mantenimiento.
    Reponer el destino anotado con `ln -sT "$anterior" /opt/nac/rollback` y
    `mv -Tf /opt/nac/rollback /opt/nac/current` tras verificar que rollback está libre.
    Mantener la base actual si es compatible. Si hay incompatibilidad, ensayar la recuperación

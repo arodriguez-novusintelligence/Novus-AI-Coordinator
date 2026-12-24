@@ -1,6 +1,6 @@
 # Operación ligera en DEV
 
-[Actualización cerrada de Lightsail DEV y reversión](runbook-dev.md) para #155, #156 y #158.
+[Actualización cerrada de Lightsail DEV y reversión](runbook-dev.md) para el diff completo desde el SHA desplegado hasta el objetivo aprobado.
 
 El servidor MCP y bin/nac-ops.mjs comparten NAC_CONFIG y la cola SQLite en el mismo host. El segundo solo escucha en loopback, puerto 8788. Necesita NAC_PROJECT y NAC_WORKER_HASH (SHA-256 hexadecimal de un token aleatorio de 32 bytes en base64url). El proxy HTTPS publica únicamente POST /ops/worker y /ops/status para este proceso. Limitar los cuerpos a 20 KB. Configurar el panel estático con client.json generado fuera del repositorio (client público y domain HTTPS del proveedor), OAuth con código, PKCE y redirección exacta a la raíz. El panel requiere permisos de lectura, se actualiza cada 30 segundos y mantiene el token en memoria.
 
