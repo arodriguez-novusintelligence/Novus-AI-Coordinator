@@ -1,5 +1,5 @@
 import { createPublicKey, verify } from "node:crypto";
-import { check, digest } from "./policy.mjs";
+import { check, digest, identifier, object } from "./policy.mjs";
 const hex = /^[a-f0-9]{64}$/;
 export function message({
   host,
@@ -64,19 +64,11 @@ export function verifyPresence(data, pin, now = Date.now()) {
   }
 }
 
-export function control({
-  data,
-  core,
-  db,
-  relay,
-  host,
-  project,
-  policy,
-  pin,
-  bindings,
-  actorId,
-}) {
-  const { operation, job_id, at, signature, evidence } = data;
+// Reconstruye en el servidor los datos firmados a partir del estado real del trabajo.
+// La petición solo aporta operación, trabajo, instante y evidencia.
+export function describe({ data, db, host, project, policy, bindings }) {
+  check(object(data));
+  const { operation, job_id, at, evidence } = data;
   check(typeof job_id === "string" && /^[a-f0-9-]{36}$/.test(job_id));
   const job = db
     .prepare(
@@ -89,24 +81,60 @@ export function control({
       Object.hasOwn(bindings, job.task_id),
   );
   const task = policy.tasks[job.task_id];
-  check(digest(task) === job.policy && policy.approvers.includes(actorId));
-  const signed = {
+  check(digest(task) === job.policy);
+  return {
+    job,
+    signed: {
+      host,
+      project,
+      operation,
+      job_id,
+      task_id: job.task_id,
+      policy: job.policy,
+      revision: task.revision,
+      binding: bindings[job.task_id],
+      at,
+      evidence,
+    },
+  };
+}
+
+// approve (opcional): verificador alternativo, p. ej. WebAuthn (webauthn.mjs). Recibe los datos
+// reconstruidos y la petición, y devuelve la identidad humana de la credencial fijada.
+// Sin él se exige la firma Touch ID con la clave fijada (pin) y el aprobador actorId.
+export function control({
+  data,
+  core,
+  db,
+  relay,
+  host,
+  project,
+  policy,
+  pin,
+  bindings,
+  actorId,
+  approve,
+}) {
+  const { job, signed } = describe({
+    data,
+    db,
     host,
     project,
-    operation,
-    job_id,
-    task_id: job.task_id,
-    policy: job.policy,
-    revision: task.revision,
-    binding: bindings[job.task_id],
-    at,
-    signature,
-    evidence,
-  };
-  check(verifyPresence(signed, pin));
+    policy,
+    bindings,
+  });
+  const { operation } = signed;
+  let approver;
+  if (approve) approver = approve(signed, data);
+  else {
+    check(policy.approvers.includes(actorId));
+    check(verifyPresence({ ...signed, signature: data.signature }, pin));
+    approver = actorId;
+  }
+  check(identifier(approver) && policy.approvers.includes(approver));
   if (operation === "attest_review") {
     check(job.status === "running");
-    return relay.attest(job_id, evidence);
+    return relay.attest(signed.job_id, signed.evidence);
   }
   check(
     operation === "approve_job"
@@ -114,13 +142,13 @@ export function control({
       : ["queued", "claimed", "running"].includes(job.status),
   );
   const actor = {
-    id: actorId,
+    id: approver,
     human: true,
     grants: { [project]: ["approve_job", "revoke_job"] },
   };
   return core.request(actor, operation, {
     project,
-    job_id,
+    job_id: signed.job_id,
     idempotency_key: digest(message(signed)),
   });
 }
