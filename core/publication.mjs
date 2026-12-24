@@ -255,6 +255,7 @@ export async function publish(
   input,
   {
     request = fetch,
+    onConsumed = () => {},
     now = Date.now,
     signal = new AbortController().signal,
   } = {},
@@ -270,6 +271,7 @@ export async function publish(
   const stop = AbortSignal.any([signal, AbortSignal.timeout(time)]);
   const record = { at: now(), scope: digest(scope) };
   consume(folder, ["job", scope.job_id], record);
+  onConsumed();
   consume(folder, ["permit", scope.nonce], record);
 
   let proposed;

@@ -39,3 +39,9 @@ Se reutiliza draft para crear únicamente una referencia nueva y un PR en borrad
 ## Validación reproducible
 
 `node --test tests/core/publication.test.mjs` usa un socket temporal, firmas efímeras y respuestas locales de prueba. No prueba credenciales reales, emisores externos ni una publicación en GitHub.
+
+## Condiciones para activar la publicación
+
+El emisor de NAC-DRAFT-v1 debe comprobar la aprobación WebAuthn individual vigente del mismo trabajo, la identidad humana, el alcance, el SHA y la ausencia de revocación. Debe propagar cualquier revocación al publicador. Hasta integrar ese emisor y QA, mantener el servicio deshabilitado. El campo binding identifica la configuración esperada. El acceso al socket depende de los permisos del grupo y cada propuesta requiere las dos firmas.
+
+Entregar un solo permit.json por vez. Esperar al resultado antes de reemplazarlo para evitar interrumpir una publicación activa. HTTP 403 rechaza el intento antes de consumir un nuevo trabajo, incluido un intento repetido. HTTP 409 indica que el servicio está ocupado. HTTP 502 con outcome igual a uncertain indica un fallo tras consumir el trabajo. Ante ese resultado o desconexión comprobar los marcadores y GitHub, sin reintentar automáticamente. Un rechazo posterior nunca descarta efectos de un intento anterior.

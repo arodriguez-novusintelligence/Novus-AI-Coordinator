@@ -157,32 +157,7 @@ function fixture(t, hook = () => {}) {
 }
 test("socket Unix real aislado y GitHub de prueba solo crean una referencia nueva y un borrador", async (t) => {
   const { root, body, options, calls } = fixture(t);
-  const runtime = join(root, "run");
-  mkdirSync(runtime);
-  chmodSync(runtime, 0o710);
-  const server = await listenPublication(root, { ...options, runtime });
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  const socketPath = join(runtime, "publish.sock");
-  assert.equal(server.address(), socketPath);
-  assert.equal(lstatSync(socketPath).mode & 0o777, 0o660);
-  const post = (path, input) =>
-    new Promise((resolve, reject) => {
-      const req = request(
-        {
-          socketPath,
-          path,
-          method: "POST",
-          headers: { "content-type": "application/json" },
-        },
-        (res) => {
-          let data = "";
-          res.on("data", (chunk) => (data += chunk));
-          res.on("end", () => resolve([res.statusCode, JSON.parse(data)]));
-        },
-      );
-      req.on("error", reject);
-      req.end(JSON.stringify(input));
-    });
+  const post = await socketClient(t, root, options);
   assert.deepEqual(await post("/publish?test", body), [403, {}]);
   assert.deepEqual(await post("/publish", { ...body, extra: true }), [403, {}]);
   assert.equal(calls.length, 0);
@@ -304,4 +279,45 @@ test("si cambia la rama recién creada no abre el borrador", async (t) => {
     calls.some((c) => c.path === "pulls"),
     false,
   );
+});
+
+async function socketClient(t, root, options) {
+  const runtime = join(root, "run");
+  mkdirSync(runtime);
+  chmodSync(runtime, 0o710);
+  const server = await listenPublication(root, { ...options, runtime });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const socketPath = join(runtime, "publish.sock");
+  assert.equal(server.address(), socketPath);
+  assert.equal(lstatSync(socketPath).mode & 0o777, 0o660);
+  const post = (path, input) =>
+    new Promise((resolve, reject) => {
+      const req = request(
+        {
+          socketPath,
+          path,
+          method: "POST",
+          headers: { "content-type": "application/json" },
+        },
+        (res) => {
+          let data = "";
+          res.on("data", (chunk) => (data += chunk));
+          res.on("end", () => resolve([res.statusCode, JSON.parse(data)]));
+        },
+      );
+      req.on("error", reject);
+      req.end(JSON.stringify(input));
+    });
+  return post;
+}
+
+test("el socket distingue el rechazo previo de la pérdida de respuesta tras consumir el trabajo", async (t) => {
+  const { root, body, options, calls } = fixture(t, (path) => {
+    if (path === "pulls") throw new Error("offline");
+  });
+  const post = await socketClient(t, root, options);
+  assert.deepEqual(await post("/publish", body), [502, { outcome: "uncertain" }]);
+  assert.equal(calls.at(-1).path, "pulls");
+  assert.deepEqual(await post("/publish", body), [403, {}]);
+  assert.equal(calls.filter((c) => c.path === "pulls").length, 1);
 });

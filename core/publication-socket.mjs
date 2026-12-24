@@ -32,6 +32,7 @@ export async function listenPublication(root, options = {}) {
       };
       if (active) return send(409);
       active = true;
+      let consumed = false;
       try {
         check(
           req.method === "POST" &&
@@ -55,10 +56,17 @@ export async function listenPublication(root, options = {}) {
         );
         send(
           200,
-          await publish(root, body, { ...options, signal: stop.signal }),
+          await publish(root, body, {
+            ...options,
+            signal: stop.signal,
+            onConsumed() {
+              consumed = true;
+            },
+          }),
         );
       } catch {
-        send(403);
+        if (consumed) send(502, { outcome: "uncertain" });
+        else send(403);
       } finally {
         active = false;
       }
