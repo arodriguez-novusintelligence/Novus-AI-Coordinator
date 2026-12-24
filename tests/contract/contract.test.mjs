@@ -191,3 +191,30 @@ test("get_project_status admite el estado inicial del núcleo (plan_version 0)",
   assert.equal(out("get_project_status", { ...base, state: "logical", plan_version: 0, profile: { ...profile, policy: "execute" } }), false);
   assert.equal(out("get_project_status", { ...base, state: "approved", plan_version: 0 }), false);
 });
+
+test("create_task: tarea del plan, sin ejecución autorizada (ADR 0004)", () => {
+  const task = { task_id: "ui", title: "Pantalla", kind: "change", risk: "ordinary" };
+  const parsed = parseInput("create_task", { project: "inv", plan_version: 1, task, idempotency_key: "k" });
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.data.task.depends_on, []);
+  assert.equal(parseInput("create_task", { project: "inv", plan_version: 1, task: { ...task, kind: "deploy" }, idempotency_key: "k" }).ok, false);
+  assert.equal(parseInput("create_task", { project: "inv", plan_version: 1, task: { ...task, command: "x" }, idempotency_key: "k" }).ok, false);
+  assert.ok(out("create_task", { project: "inv", task_id: "ui", plan_version: 1, execution_authorized: false }));
+  assert.equal(out("create_task", { project: "inv", task_id: "ui", plan_version: 1, execution_authorized: true }), false);
+  assert.equal(out("create_task", { project: "inv", task_id: "ui", plan_version: 1 }), false);
+});
+
+test("estimate_cost: fuente declarada y sin cifras inventadas (ADR 0004)", () => {
+  const unknown = { amount: null, currency: "USD", basis: "unknown" };
+  const base = { project: "inv", environment: "dev", plan_version: 1, budget_usd_micros: null, within_budget: null, measured: unknown, assumptions: ["x"] };
+  assert.ok(out("estimate_cost", { ...base, estimate: unknown, range: null }));
+  assert.ok(
+    out("estimate_cost", { ...base, estimate: { amount: 2, currency: "USD", basis: "estimate" }, range: { min_usd_micros: 1, max_usd_micros: 2_000_000 }, budget_usd_micros: 5, within_budget: false }),
+  );
+  // Un rango sin estimación (o al revés) es incoherente.
+  assert.equal(out("estimate_cost", { ...base, estimate: unknown, range: { min_usd_micros: 1, max_usd_micros: 2 } }), false);
+  assert.equal(out("estimate_cost", { ...base, estimate: { amount: 2, currency: "USD", basis: "estimate" }, range: null }), false);
+  // measured no puede disfrazar una estimación.
+  assert.equal(out("estimate_cost", { ...base, estimate: unknown, range: null, measured: { amount: 1, currency: "USD", basis: "estimate" } }), false);
+  assert.equal(out("estimate_cost", { ...base, estimate: { amount: 3, currency: "USD", basis: "unknown" }, range: null }), false);
+});

@@ -1,6 +1,6 @@
 # Catálogo del contrato MCP v2 (2.0.0)
 
-Fuente de verdad: `contract/mcp-v2.mjs`. Matriz de permisos: `contract/authorization.mjs`. Decisión: [ADR 0001](adr/0001-contrato-mcp-v2.md). Todavía no se publica en el servidor.
+Fuente de verdad: `contract/mcp-v2.mjs`. Matriz de permisos: `contract/authorization.mjs`. Decisiones: [ADR 0001](adr/0001-contrato-mcp-v2.md) y [ADR 0004](adr/0004-create-task-estimate-cost.md). El servidor publica hoy las herramientas de ciclo de vida (`create_project`, `register_project`, `plan_project`, `get_project_status`, `create_task`, `estimate_cost`) cuando tiene `lifecycle` configurado; el resto sigue sin publicarse.
 
 | Herramienta | Riesgo | Escritura | Entorno | Aprobación humana |
 |---|---|---|---|---|
@@ -32,6 +32,8 @@ Nunca se exponen: approve_job, revoke_job, resolve_job.
 - Errores estables: FORBIDDEN, INVALID_INPUT, CONFLICT, NOT_FOUND, LIMIT_EXCEEDED, INVALID_STATE, APPROVAL_REQUIRED, INTERNAL, y los del núcleo de ciclo de vida (#146): GIT_UNAVAILABLE, REPOSITORY_UNVERIFIED, BUDGET_EXCEEDED, STALE_PLAN, IDEMPOTENCY_MISMATCH.
 - Estados del proyecto, los mismos del núcleo: `dry_run`, `logical`, `registered`, `needs_input` y `pending_review`. Ninguno significa aprobado, y todas las respuestas llevan `execution_authorized: false`.
 - Sondeo de GitHub (`remote`): `exists`, `unconfirmed` o `absent`. Un 404 anónimo puede ocultar un repositorio privado, así que `create_project` nunca afirma que el repositorio exista o no con un booleano. Una reserva `logical` no equivale a `registered`, y `register_project` solo responde `registered` con `remote: exists`.
+- `create_task` materializa una tarea del DAG de la versión **vigente** del plan, sin preguntas abiertas (`pending_review`). `depends_on` debe coincidir con el plan. Errores: `STALE_PLAN` (versión superada), `INVALID_STATE` (`needs_input`), `NOT_FOUND` (plan o tarea inexistente), `CONFLICT` (ya creada con otra clave). No encola ni ejecuta: responde `execution_authorized: false`.
+- `estimate_cost` es de solo lectura y determinista. Devuelve `estimate` (máximo del rango del plan, `basis: estimate`, o `unknown`), `range` en micros, `budget_usd_micros`, `within_budget` (null si falta un dato) y `measured` (`measured` o `unknown`; hoy siempre `unknown`). Nunca inventa consumo.
 - `plan_project` conserva las preguntas abiertas (`needs_input`). `base_plan_version: null` se traduce a `expected_version: 0` del núcleo. Completar el perfil (`profile`) exige además el permiso `configure_project`.
 
 ## Permisos
@@ -44,5 +46,6 @@ Formato del grant:
 
 - Denegación por defecto.
 - PROD se deniega aunque figure en el grant.
-- `tasks` acota qué tareas puede enviar `submit_job`.
+- `tasks` acota qué tareas puede enviar `submit_job` y crear `create_task`. Ambas exigen `task_id` en la petición a la matriz (`INVALID_REQUEST` si falta) y devuelven `TASK_NOT_GRANTED` fuera del alcance. El núcleo (`core/lifecycle.mjs`, `inTaskScope`) repite la comprobación de `create_task` con el `tasks` del perfil antes de la repetición idempotente. Así una llamada directa al núcleo tampoco materializa una tarea fuera de alcance, y restringir el perfil impide repetir con la misma clave una creación anterior (`FORBIDDEN`).
+- En la configuración del servidor los grants no llevan entornos: el núcleo solo admite DEV, así que conceder `estimate_cost` equivale a concederlo en DEV.
 - El catálogo anunciado (`visibleTools`) solo incluye las herramientas concedidas en al menos un proyecto.
