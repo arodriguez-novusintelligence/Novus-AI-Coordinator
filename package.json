@@ -16,7 +16,8 @@
     "test": "node --test tests/core/*.test.mjs tests/server/*.test.mjs tests/contract/*.test.mjs",
     "test:server": "node --test tests/server/*.test.mjs",
     "hash-token": "node bin/nac-server.mjs --hash-token",
-    "test:contract": "node --test tests/contract/*.test.mjs"
+    "test:contract": "node --test tests/contract/*.test.mjs",
+    "test:inventory": "node --test pilots/inventory/tests/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
