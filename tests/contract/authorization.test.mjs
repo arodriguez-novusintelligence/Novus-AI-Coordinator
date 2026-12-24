@@ -84,3 +84,14 @@ test("completar el perfil desde plan_project exige configure_project", () => {
   assert.deepEqual(visibleTools(conPerfil), ["plan_project"]);
   no(authorize(conPerfil, { operation: "configure_project", project: "inv" }), "UNKNOWN_OPERATION");
 });
+
+test("create_task respeta el alcance por tarea del grant, igual que submit_job", () => {
+  const g = { projects: { alpha: { operations: ["create_task"], tasks: ["api"] }, libre: { operations: ["create_task"] } } };
+  ok(authorize(g, { operation: "create_task", project: "alpha", task_id: "api" }));
+  no(authorize(g, { operation: "create_task", project: "alpha", task_id: "ui" }), "TASK_NOT_GRANTED");
+  no(authorize(g, { operation: "create_task", project: "alpha" }), "INVALID_REQUEST");
+  no(authorize(g, { operation: "create_task", project: "alpha", task_id: "../ui" }), "INVALID_REQUEST");
+  no(authorize({ projects: { alpha: { operations: ["create_task"], tasks: "api" } } }, { operation: "create_task", project: "alpha", task_id: "api" }), "TASK_NOT_GRANTED");
+  // Sin tasks en el grant, el núcleo decide qué tareas existen en el plan.
+  ok(authorize(g, { operation: "create_task", project: "libre", task_id: "ui" }));
+});

@@ -26,7 +26,7 @@ Parte A del issue #131. El servidor expone el núcleo (`core/`, ver [core.md](co
 - **OAuth 2.1 / JWT** (`auth.type: "oauth"`): valida firma con el JWKS del emisor, `iss`, `aud`, `exp`, algoritmo permitido y, si se configura, `scope`. El `sub` debe coincidir con un cliente de la config; si el cliente fija `auth.clientId`, también el `client_id` del token (o `azp`). Ante 401 el servidor responde `WWW-Authenticate` con `resource_metadata` para que el cliente descubra el servidor de autorización.
 - El actor `{id, human, grants, tasks}` sale **solo** de la configuración privada; nunca de argumentos ni de claims distintos de `sub` y `client_id`. Los permisos son por proyecto y operación, y se deniega por defecto.
 - **Perfiles por conector.** Una misma persona puede tener un perfil de lectura genérico (`subject` sin `clientId`) y un perfil de envío ligado a un `clientId` concreto, que corresponde a un conector OAuth separado. Un token de ese `client_id` usa solo el perfil de envío; cualquier otro usa el de lectura. Un perfil OAuth con operaciones de escritura **debe** fijar `clientId` y `tasks` para cada proyecto donde escribe; la config lo rechaza en caso contrario. Para el piloto, usar además un sujeto distinto del lector (`docs/piloto-web.md`).
-- **Alcance por tarea** (`tasks`, opcional): `{ "<proyecto>": ["<tarea>"] }` limita `submit_job` y `list_tasks` a esas tareas. Una tarea fuera del alcance responde `FORBIDDEN` antes de llegar al núcleo.
+- **Alcance por tarea** (`tasks`, opcional): `{ "<proyecto>": ["<tarea>"] }` limita `submit_job`, `list_tasks` y `create_task` a esas tareas. Una tarea fuera del alcance responde `FORBIDDEN` antes de llegar al núcleo; en `create_task` el núcleo de ciclo de vida lo vuelve a comprobar, también ante una repetición idempotente.
 - Cada cliente solo ve los proyectos en los que tiene algún permiso; un proyecto ajeno o inexistente responde `FORBIDDEN` sin distinguirlos.
 - `tools/list` solo anuncia las herramientas que el cliente puede usar en al menos un proyecto: un lector no ve `submit_job` ni `cancel_job`. La autorización por proyecto se sigue comprobando en cada llamada.
 
@@ -53,7 +53,7 @@ Logs (JSON por stderr): solo códigos estables (`CoordinatorError`, `ERR_*` de N
 
 ## Ciclo de vida de proyectos (contrato v2, #142 P1)
 
-Con una sección `lifecycle` en la configuración privada, el servidor expone además `create_project`, `register_project`, `plan_project` y `get_project_status` del contrato v2 (`contract/mcp-v2.mjs`). Cada una se traduce al núcleo `core/lifecycle.mjs`, y la respuesta se valida contra el contrato antes de entregarla.
+Con una sección `lifecycle` en la configuración privada, el servidor expone además `create_project`, `register_project`, `plan_project`, `get_project_status`, `create_task` y `estimate_cost` del contrato v2 (`contract/mcp-v2.mjs`). Cada una se traduce al núcleo `core/lifecycle.mjs`, y la respuesta se valida contra el contrato antes de entregarla.
 
 ```json
 "lifecycle": { "owners": { "<proyecto>": ["<propietario-github>"] } }
@@ -64,6 +64,8 @@ Con una sección `lifecycle` en la configuración privada, el servidor expone ad
 - `configure_project` no es una herramienta: con `plan_project`, permite completar el perfil (`profile`). Se exige porque la petición trae `profile`, nunca por un indicador del cliente.
 - Crear es una reserva lógica: no crea repositorios. Un 404 de GitHub se informa como `unconfirmed`, y registrar exige `exists`.
 - Planificar devuelve `needs_input` (con preguntas) o `pending_review`; nunca aprueba, ejecuta ni aprovisiona. Las respuestas llevan `execution_authorized: false`.
+- `create_task` materializa una tarea del plan vigente en `pending_review`; no encola trabajos (eso es `submit_job`) y las tareas creadas aún no son ejecutables ni aparecen en `list_tasks` ([ADR 0004](adr/0004-create-task-estimate-cost.md)). Es escritura: en OAuth exige `clientId`, y si el perfil fija `tasks`, solo esas.
+- `estimate_cost` es de lectura y determinista: rango del plan, presupuesto y consumo medido (hoy `unknown`). Sin datos responde `null`/`unknown`.
 - Una respuesta del núcleo que no cumple el contrato se devuelve como `INTERNAL`, sin datos parciales.
 
 ## Instalación local

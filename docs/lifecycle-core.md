@@ -6,7 +6,7 @@ Primer incremento de P1. El núcleo reutiliza openStore sobre la misma base SQLi
 
 Construir Lifecycle de core/lifecycle.mjs con dbPath y owners. El mapa owners vincula cada identificador de proyecto a una lista de propietarios de GitHub permitidos, normalizados a minúsculas. El servidor obtiene esa política de una fuente de confianza independiente de la petición. Llamar a await lifecycle.request(actor, operation, input) con la identidad verificada y grants por proyecto y operación. Cerrar mediante lifecycle.close(). No aceptar actor, grants ni owners del cuerpo de una petición.
 
-El adaptador del servidor debe exigir además las autorizaciones de entorno antes de invocar el núcleo. El núcleo admite exclusivamente environment igual a DEV. Cada entrada requiere version igual a 1 y project. Las tres operaciones que pueden escribir requieren idempotency_key. Se rechazan campos no declarados.
+El adaptador del servidor debe exigir además las autorizaciones de entorno antes de invocar el núcleo. El núcleo admite exclusivamente environment igual a DEV. Cada entrada requiere version igual a 1 y project. Las operaciones que pueden escribir (todas salvo get_project_status y estimate_cost, listadas en lifecycleReads) requieren idempotency_key. Se rechazan campos no declarados.
 
 | Operación | Campos adicionales | Efecto |
 | --- | --- | --- |
@@ -14,6 +14,8 @@ El adaptador del servidor debe exigir además las autorizaciones de entorno ante
 | register_project | Igual que create_project | Exige que el repositorio exista y corresponda al nombre solicitado. |
 | plan_project | expected_version, scope, acceptance, architecture, decisions, tasks, api, data, tests, questions, estimate y profile opcional | Guarda una nueva versión de la propuesta tras validar el grafo y el presupuesto. |
 | get_project_status | plan_version opcional | Devuelve estado y perfil. Si se solicita, incluye una versión del plan y su huella. |
+| create_task | plan_version y task (id, title, kind, risk, dependencies) | Guarda en lc_tasks_v1 una tarea del DAG de la versión vigente sin preguntas abiertas. Las dependencias deben coincidir con el plan. Si el actor trae `tasks` para el proyecto, solo admite esas tareas (FORBIDDEN, antes de la repetición idempotente). No crea trabajos. |
+| estimate_cost | plan_version | Lectura: estimación del plan, presupuesto vigente, within_budget y medido (null). No escribe eventos. |
 
 El nombre del repositorio usa el formato propietario/nombre. stack es una lista de textos. account_ref es una referencia interna y region un identificador. budget_usd_micros es un tope entero no negativo. El valor omitido queda en null. La única política de esta fase es planning_only. Un dry_run verdadero para altas comprueba la política y consulta GitHub sin reservar ni registrar cambios.
 
@@ -25,7 +27,7 @@ Las altas persistidas generan logical o registered. La primera planificación pa
 
 Cada mutación se consolida con su evento en la misma transacción de escritura. Cada versión se conserva y su huella incluye el perfil, el proyecto, la revisión y el plan ordenado. Los reintentos del mismo actor, proyecto, operación y clave devuelven el resultado previo con permisos vigentes. Las altas normalizan el nombre del repositorio y equiparan campos opcionales omitidos con null. Cambiar el contenido de la solicitud devuelve IDEMPOTENCY_MISMATCH. Una clave nueva sobre una versión desactualizada devuelve STALE_PLAN. Las consultas históricas no reactivan trabajos.
 
-Se añaden lc_projects_v1, lc_plans_v1 y lc_events_v1 sin alterar las tablas ni la numeración de esquema de la cola. La consulta Git se realiza antes de tomar el bloqueo de escritura. Dentro de la transacción se vuelven a verificar clave y colisiones. Las colisiones entre repositorios se comparan sin distinguir mayúsculas.
+Se añaden lc_projects_v1, lc_plans_v1, lc_tasks_v1 y lc_events_v1 sin alterar las tablas ni la numeración de esquema de la cola. La consulta Git se realiza antes de tomar el bloqueo de escritura. Dentro de la transacción se vuelven a verificar clave y colisiones. Las colisiones entre repositorios se comparan sin distinguir mayúsculas.
 
 ## Límite del sondeo Git
 

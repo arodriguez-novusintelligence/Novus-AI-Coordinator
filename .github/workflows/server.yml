@@ -28,5 +28,7 @@ jobs:
         run: npm run test:server
       - name: Pruebas del contrato MCP v2
         run: npm run test:contract
+      - name: Especificación del piloto NOVUS Inventory
+        run: npm run test:inventory
       - name: Auditoría de dependencias
         run: npm audit --omit=dev --audit-level=high

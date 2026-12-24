@@ -1,0 +1,1967 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "NOVUS Inventory API",
+    "version": "0.1.0",
+    "summary": "Contrato del MVP del piloto greenfield NOVUS Inventory (#142 P5).",
+    "description": "Especificación de contrato; no describe un servicio desplegado. Autenticación con JWT de Cognito (token de acceso) validado por el autorizador JWT de API Gateway y autorización por rol en la Lambda a partir del claim `cognito:groups`. En OpenAPI 3.1 la lista de un requisito de seguridad no OAuth contiene nombres de rol: cada operación enumera los roles admitidos como alternativas. Errores en formato RFC 9457 (`application/problem+json`). El 401 emitido por el propio autorizador puede no seguir ese formato.",
+    "license": {
+      "name": "Propietaria",
+      "identifier": "LicenseRef-Novus-Proprietary"
+    }
+  },
+  "servers": [
+    {
+      "url": "/api",
+      "description": "Mismo origen detrás de CloudFront (sin CORS). La URL concreta de DEV se obtiene de las salidas de Terraform y no se versiona."
+    }
+  ],
+  "security": [
+    {
+      "cognitoJwt": [
+        "admin"
+      ]
+    },
+    {
+      "cognitoJwt": [
+        "operator"
+      ]
+    }
+  ],
+  "tags": [
+    {
+      "name": "System",
+      "description": "Estado del servicio"
+    },
+    {
+      "name": "Session",
+      "description": "Usuario autenticado"
+    },
+    {
+      "name": "Products",
+      "description": "Catálogo de productos"
+    },
+    {
+      "name": "Stock",
+      "description": "Existencias y alertas"
+    },
+    {
+      "name": "Movements",
+      "description": "Entradas y salidas de stock"
+    },
+    {
+      "name": "Dashboard",
+      "description": "Indicadores"
+    },
+    {
+      "name": "Audit",
+      "description": "Auditoría de mutaciones"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": [
+          "System"
+        ],
+        "summary": "Comprobación de vida",
+        "description": "Pública: no lee datos de negocio ni de usuario; solo confirma que la función responde (smoke test y alarmas).",
+        "security": [],
+        "x-public-justification": "Sonda de vida para smoke tests del despliegue DEV; no accede a la tabla ni devuelve información sensible.",
+        "responses": {
+          "200": {
+            "description": "Servicio operativo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/me": {
+      "get": {
+        "operationId": "getCurrentUser",
+        "tags": [
+          "Session"
+        ],
+        "summary": "Usuario y rol efectivos",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Usuario autenticado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentUser"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/products": {
+      "get": {
+        "operationId": "listProducts",
+        "tags": [
+          "Products"
+        ],
+        "summary": "Buscar y filtrar productos",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Query"
+          },
+          {
+            "$ref": "#/components/parameters/Category"
+          },
+          {
+            "$ref": "#/components/parameters/Active"
+          },
+          {
+            "$ref": "#/components/parameters/BelowMinimum"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Página de productos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Product"
+                      },
+                      "maxItems": 100
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 1024,
+                      "description": "Cursor opaco para la página siguiente; null si no hay más."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createProduct",
+        "tags": [
+          "Products"
+        ],
+        "summary": "Alta de producto",
+        "description": "Crea el producto, reserva el SKU normalizado y registra la auditoría en una transacción. La cantidad inicial es 0.",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKeyOptional"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Producto creado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Product"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/products/{productId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProductId"
+        }
+      ],
+      "get": {
+        "operationId": "getProduct",
+        "tags": [
+          "Products"
+        ],
+        "summary": "Detalle de producto",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Producto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Product"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateProduct",
+        "tags": [
+          "Products"
+        ],
+        "summary": "Editar, desactivar o reactivar un producto",
+        "description": "Control de concurrencia optimista con `version`. El SKU y la cantidad no son editables.",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Producto actualizado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Product"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/products/{productId}/movements": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProductId"
+        }
+      ],
+      "get": {
+        "operationId": "listProductMovements",
+        "tags": [
+          "Movements"
+        ],
+        "summary": "Histórico de movimientos de un producto",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/MovementType"
+          },
+          {
+            "$ref": "#/components/parameters/From"
+          },
+          {
+            "$ref": "#/components/parameters/To"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Página de movimientos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Movement"
+                      },
+                      "maxItems": 100
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 1024,
+                      "description": "Cursor opaco para la página siguiente; null si no hay más."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/stock": {
+      "get": {
+        "operationId": "listStock",
+        "tags": [
+          "Stock"
+        ],
+        "summary": "Inventario por producto",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Category"
+          },
+          {
+            "$ref": "#/components/parameters/StockStatus"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Página de existencias",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StockItem"
+                      },
+                      "maxItems": 100
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 1024,
+                      "description": "Cursor opaco para la página siguiente; null si no hay más."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/stock/alerts": {
+      "get": {
+        "operationId": "listLowStockAlerts",
+        "tags": [
+          "Stock"
+        ],
+        "summary": "Productos activos bajo mínimo",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Página de alertas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StockItem"
+                      },
+                      "maxItems": 100
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 1024,
+                      "description": "Cursor opaco para la página siguiente; null si no hay más."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/movements": {
+      "get": {
+        "operationId": "listMovements",
+        "tags": [
+          "Movements"
+        ],
+        "summary": "Histórico global de movimientos",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProductIdFilter"
+          },
+          {
+            "$ref": "#/components/parameters/MovementType"
+          },
+          {
+            "$ref": "#/components/parameters/Reason"
+          },
+          {
+            "$ref": "#/components/parameters/UserId"
+          },
+          {
+            "$ref": "#/components/parameters/From"
+          },
+          {
+            "$ref": "#/components/parameters/To"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Página de movimientos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Movement"
+                      },
+                      "maxItems": 100
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 1024,
+                      "description": "Cursor opaco para la página siguiente; null si no hay más."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createMovement",
+        "tags": [
+          "Movements"
+        ],
+        "summary": "Registrar entrada o salida",
+        "description": "Actualiza la cantidad (condición de versión), crea el movimiento, la auditoría y el registro de idempotencia en una única TransactWriteItems. La clave se consulta (lectura fuerte) antes de decidir por el estado del producto: una repetición con la misma clave y el mismo contenido devuelve el resultado original con `Idempotent-Replayed: true` aunque ya no quede stock; con distinto contenido, 422 también sin stock. Antes de devolver 404, 409 o CONCURRENT_UPDATE se vuelve a consultar la clave.",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "x-idempotency": {
+          "header": "Idempotency-Key",
+          "scope": "usuario autenticado",
+          "ttlHours": 24
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MovementCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Movimiento registrado (o repetición idempotente)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Movement"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/movements/{movementId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/MovementId"
+        }
+      ],
+      "get": {
+        "operationId": "getMovement",
+        "tags": [
+          "Movements"
+        ],
+        "summary": "Detalle de movimiento",
+        "description": "Los movimientos son inmutables: no existen PUT, PATCH ni DELETE.",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Movimiento",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Movement"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/dashboard": {
+      "get": {
+        "operationId": "getDashboard",
+        "tags": [
+          "Dashboard"
+        ],
+        "summary": "Totales, movimientos recientes e indicadores de 7 días",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          },
+          {
+            "cognitoJwt": [
+              "operator"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dashboard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/audit-events": {
+      "get": {
+        "operationId": "listAuditEvents",
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Consultar auditoría",
+        "security": [
+          {
+            "cognitoJwt": [
+              "admin"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EntityType"
+          },
+          {
+            "$ref": "#/components/parameters/EntityId"
+          },
+          {
+            "$ref": "#/components/parameters/Actor"
+          },
+          {
+            "$ref": "#/components/parameters/From"
+          },
+          {
+            "$ref": "#/components/parameters/To"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Página de eventos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AuditEvent"
+                      },
+                      "maxItems": 100
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 1024,
+                      "description": "Cursor opaco para la página siguiente; null si no hay más."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "cognitoJwt": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Token de acceso de Cognito obtenido con código de autorización y PKCE. API Gateway valida firma, emisor, cliente y caducidad; la Lambda exige el rol indicado en cada operación comprobando `cognito:groups` (grupos `admin` u `operator`).",
+        "x-role-claim": "cognito:groups",
+        "x-roles": [
+          "admin",
+          "operator"
+        ]
+      }
+    },
+    "parameters": {
+      "ProductId": {
+        "name": "productId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/Ulid"
+        }
+      },
+      "MovementId": {
+        "name": "movementId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/Ulid"
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "Clave única por intención (p. ej. UUID v4 generado por el cliente). Válida 24 h por usuario.",
+        "schema": {
+          "$ref": "#/components/schemas/IdempotencyKey"
+        }
+      },
+      "IdempotencyKeyOptional": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "description": "Opcional en altas de producto; protege frente a dobles envíos.",
+        "schema": {
+          "$ref": "#/components/schemas/IdempotencyKey"
+        }
+      },
+      "Query": {
+        "name": "q",
+        "in": "query",
+        "description": "Prefijo de SKU o fragmento de nombre (sin distinguir mayúsculas).",
+        "schema": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        }
+      },
+      "Category": {
+        "name": "category",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/Category"
+        }
+      },
+      "Active": {
+        "name": "active",
+        "in": "query",
+        "schema": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "BelowMinimum": {
+        "name": "belowMinimum",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      "StockStatus": {
+        "name": "status",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/StockStatus"
+        }
+      },
+      "ProductIdFilter": {
+        "name": "productId",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/Ulid"
+        }
+      },
+      "MovementType": {
+        "name": "type",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/MovementType"
+        }
+      },
+      "Reason": {
+        "name": "reason",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/MovementReason"
+        }
+      },
+      "UserId": {
+        "name": "userId",
+        "in": "query",
+        "description": "Identificador (sub) del usuario responsable.",
+        "schema": {
+          "$ref": "#/components/schemas/UserId"
+        }
+      },
+      "EntityType": {
+        "name": "entityType",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "product",
+            "movement"
+          ]
+        }
+      },
+      "EntityId": {
+        "name": "entityId",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/Ulid"
+        }
+      },
+      "Actor": {
+        "name": "actor",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/UserId"
+        }
+      },
+      "From": {
+        "name": "from",
+        "in": "query",
+        "description": "Inicio inclusivo (RFC 3339).",
+        "schema": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "To": {
+        "name": "to",
+        "in": "query",
+        "description": "Fin exclusivo (RFC 3339). Rango máximo 366 días.",
+        "schema": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25
+        }
+      },
+      "Cursor": {
+        "name": "cursor",
+        "in": "query",
+        "description": "Cursor opaco devuelto como nextCursor.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        }
+      }
+    },
+    "headers": {
+      "Location": {
+        "description": "URI del recurso creado.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IdempotentReplayed": {
+        "description": "true si la respuesta repite un resultado ya registrado con la misma clave.",
+        "schema": {
+          "type": "boolean"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Petición inválida (VALIDATION_ERROR, IDEMPOTENCY_KEY_REQUIRED)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Token ausente, inválido o caducado (UNAUTHENTICATED)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Rol sin permiso para la operación (FORBIDDEN)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Recurso inexistente (NOT_FOUND)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Conflicto con el estado actual (SKU_CONFLICT, VERSION_CONFLICT, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, CONCURRENT_UPDATE)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "Cuerpo superior a 16 KiB (PAYLOAD_TOO_LARGE)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "UnprocessableContent": {
+        "description": "Idempotency-Key reutilizada con otro contenido (IDEMPOTENCY_KEY_REUSED)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "Estrangulamiento de la API (RATE_LIMITED)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Error interno sin detalles (INTERNAL)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Ulid": {
+        "type": "string",
+        "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+        "description": "ULID generado por el servidor."
+      },
+      "UserId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9-]+$",
+        "description": "sub de Cognito."
+      },
+      "IdempotencyKey": {
+        "type": "string",
+        "minLength": 16,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9_-]+$"
+      },
+      "Sku": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 40,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+        "description": "Se normaliza a mayúsculas; único e inmutable."
+      },
+      "ProductName": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "Category": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60
+      },
+      "Unit": {
+        "type": "string",
+        "enum": [
+          "unit",
+          "box",
+          "pack",
+          "kg",
+          "g",
+          "l",
+          "ml",
+          "m"
+        ]
+      },
+      "Quantity": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000000000
+      },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "admin",
+          "operator"
+        ]
+      },
+      "StockStatus": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "low",
+          "out"
+        ]
+      },
+      "MovementType": {
+        "type": "string",
+        "enum": [
+          "IN",
+          "OUT"
+        ]
+      },
+      "MovementReason": {
+        "type": "string",
+        "enum": [
+          "purchase",
+          "return",
+          "production",
+          "sale",
+          "consumption",
+          "damage",
+          "adjustment",
+          "other"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "version"
+        ],
+        "properties": {
+          "status": {
+            "const": "ok"
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "CurrentUser": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "userId",
+          "role",
+          "displayName"
+        ],
+        "properties": {
+          "userId": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "displayName": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Correo enmascarado o nombre."
+          }
+        }
+      },
+      "ProductCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sku",
+          "name",
+          "category",
+          "unit",
+          "minStock"
+        ],
+        "properties": {
+          "sku": {
+            "$ref": "#/components/schemas/Sku"
+          },
+          "name": {
+            "$ref": "#/components/schemas/ProductName"
+          },
+          "category": {
+            "$ref": "#/components/schemas/Category"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/Unit"
+          },
+          "minStock": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      },
+      "ProductUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version"
+        ],
+        "minProperties": 2,
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "$ref": "#/components/schemas/ProductName"
+          },
+          "category": {
+            "$ref": "#/components/schemas/Category"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/Unit"
+          },
+          "minStock": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Product": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "productId",
+          "sku",
+          "name",
+          "category",
+          "unit",
+          "minStock",
+          "quantity",
+          "status",
+          "active",
+          "version",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "productId": {
+            "$ref": "#/components/schemas/Ulid"
+          },
+          "sku": {
+            "$ref": "#/components/schemas/Sku"
+          },
+          "name": {
+            "$ref": "#/components/schemas/ProductName"
+          },
+          "category": {
+            "$ref": "#/components/schemas/Category"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/Unit"
+          },
+          "minStock": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "quantity": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StockStatus"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "StockItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "productId",
+          "sku",
+          "name",
+          "category",
+          "unit",
+          "quantity",
+          "minStock",
+          "status"
+        ],
+        "properties": {
+          "productId": {
+            "$ref": "#/components/schemas/Ulid"
+          },
+          "sku": {
+            "$ref": "#/components/schemas/Sku"
+          },
+          "name": {
+            "$ref": "#/components/schemas/ProductName"
+          },
+          "category": {
+            "$ref": "#/components/schemas/Category"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/Unit"
+          },
+          "quantity": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "minStock": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StockStatus"
+          }
+        }
+      },
+      "MovementCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "productId",
+          "type",
+          "quantity",
+          "reason"
+        ],
+        "properties": {
+          "productId": {
+            "$ref": "#/components/schemas/Ulid"
+          },
+          "type": {
+            "$ref": "#/components/schemas/MovementType"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "reason": {
+            "$ref": "#/components/schemas/MovementReason"
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Fecha del hecho; no futura ni anterior a 30 días. Por defecto, la de registro."
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 280
+          }
+        }
+      },
+      "Movement": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "movementId",
+          "productId",
+          "sku",
+          "type",
+          "quantity",
+          "reason",
+          "quantityBefore",
+          "quantityAfter",
+          "occurredAt",
+          "recordedAt",
+          "userId",
+          "userRole"
+        ],
+        "properties": {
+          "movementId": {
+            "$ref": "#/components/schemas/Ulid"
+          },
+          "productId": {
+            "$ref": "#/components/schemas/Ulid"
+          },
+          "sku": {
+            "$ref": "#/components/schemas/Sku"
+          },
+          "type": {
+            "$ref": "#/components/schemas/MovementType"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "reason": {
+            "$ref": "#/components/schemas/MovementReason"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 280
+          },
+          "quantityBefore": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "quantityAfter": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recordedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "userId": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "userRole": {
+            "$ref": "#/components/schemas/Role"
+          }
+        }
+      },
+      "Dashboard": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "totals",
+          "recentMovements",
+          "last7Days",
+          "generatedAt"
+        ],
+        "properties": {
+          "totals": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "activeProducts",
+              "productsInStock",
+              "belowMinimum",
+              "outOfStock"
+            ],
+            "properties": {
+              "activeProducts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "productsInStock": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "belowMinimum": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "outOfStock": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "recentMovements": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/Movement"
+            }
+          },
+          "last7Days": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "inCount",
+              "outCount",
+              "inUnits",
+              "outUnits"
+            ],
+            "properties": {
+              "inCount": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "outCount": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "inUnits": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "outUnits": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AuditEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventId",
+          "entityType",
+          "entityId",
+          "action",
+          "actor",
+          "actorRole",
+          "requestId",
+          "at"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "#/components/schemas/Ulid"
+          },
+          "entityType": {
+            "type": "string",
+            "enum": [
+              "product",
+              "movement"
+            ]
+          },
+          "entityId": {
+            "$ref": "#/components/schemas/Ulid"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "product.created",
+              "product.updated",
+              "product.deactivated",
+              "product.reactivated",
+              "movement.recorded"
+            ]
+          },
+          "actor": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "actorRole": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "requestId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "before": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Valores anteriores de los campos cambiados."
+          },
+          "after": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Valores posteriores de los campos cambiados."
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "description": "RFC 9457 con código estable.",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "format": "uri-reference"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "VALIDATION_ERROR",
+              "IDEMPOTENCY_KEY_REQUIRED",
+              "UNAUTHENTICATED",
+              "FORBIDDEN",
+              "NOT_FOUND",
+              "SKU_CONFLICT",
+              "VERSION_CONFLICT",
+              "INSUFFICIENT_STOCK",
+              "PRODUCT_INACTIVE",
+              "CONCURRENT_UPDATE",
+              "IDEMPOTENCY_KEY_REUSED",
+              "PAYLOAD_TOO_LARGE",
+              "RATE_LIMITED",
+              "INTERNAL"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "requestId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "retryable": {
+            "type": "boolean",
+            "description": "true en CONCURRENT_UPDATE, RATE_LIMITED e INTERNAL: reintentar con la misma Idempotency-Key."
+          },
+          "errors": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "field",
+                "message"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "message": {
+                  "type": "string",
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
