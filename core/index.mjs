@@ -260,18 +260,25 @@ export class Coordinator {
       this.#controllers.get(result.job_id)?.abort();
     return result;
   }
+  recoverExpired() {
+    this.#store.tx(() => this.#recover(this.#now()));
+  }
+  #recover(now) {
+    const s = this.#store;
+    for (const j of s.all(
+      "SELECT * FROM jobs WHERE status IN ('claimed','running','cancelling') AND expires<=?",
+      now,
+    )) {
+      if (j.status === "claimed")
+        this.#change(j.job_id, "queued", "lease_recovered");
+      else this.#change(j.job_id, "blocked", "outcome_unknown");
+    }
+  }
   #claim(scope) {
     const s = this.#store;
     return s.tx(() => {
       const now = this.#now();
-      for (const j of s.all(
-        "SELECT * FROM jobs WHERE status IN ('claimed','running','cancelling') AND expires<=?",
-        now,
-      )) {
-        if (j.status === "claimed")
-          this.#change(j.job_id, "queued", "lease_recovered");
-        else this.#change(j.job_id, "blocked", "outcome_unknown");
-      }
+      this.#recover(now);
       const busy = s.all(
         "SELECT * FROM jobs WHERE status IN ('claimed','running','cancelling') OR reason='outcome_unknown'",
       );
