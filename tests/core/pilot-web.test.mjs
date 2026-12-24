@@ -331,3 +331,24 @@ test("una credencial de cancelación también bloquea el diagnóstico", () => {
     NAC_PROBES: JSON.stringify({web: {hash: profile.hash, binding: profile.bindings.pilot}}),
   }));
 });
+
+test("aprobaciones resueltas por el servidor: solo-WebAuthn habilita change y se validan", () => {
+  const { pin, actorId, ...bare } = profile;
+  const env2 = { ...options, NAC_EXTRA_WORKERS: JSON.stringify({ web: bare }) };
+  const wa = (approver) => new Map([["web", { credentials: new Map([["id", { approver }]]) }]]);
+  // Sin resolvedor (deny-by-default) el change no arranca sin Touch ID.
+  assert.throws(() => buildWorkers(cfg, env2));
+  assert.throws(() => buildWorkers(cfg, env2, () => new Map()));
+  // Credencial de quien no es aprobador, perfil sin credenciales o resultado inválido.
+  assert.throws(() => buildWorkers(cfg, env2, () => wa("other")));
+  assert.throws(() => buildWorkers(cfg, env2, () => new Map([["web", { credentials: new Map() }]])));
+  assert.throws(() => buildWorkers(cfg, env2, () => ({})));
+  const w = buildWorkers(cfg, env2, (projects) => {
+    assert.deepEqual(projects, ["primary", "web"]);
+    return wa("human");
+  });
+  const web = w.get("web");
+  assert.deepEqual([web.enabled, web.touch], [true, false]);
+  assert.equal(web.webauthn.credentials.get("id").approver, "human");
+  w.get("primary").core.close();
+});
