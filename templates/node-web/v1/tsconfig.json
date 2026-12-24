@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "strict": true, "jsx": "react-jsx", "target": "ES2022",
+    "module": "ESNext", "moduleResolution": "bundler", "noEmit": true,
+    "noUnusedLocals": true, "noUnusedParameters": true
+  },
+  "include": ["src"]
+}
