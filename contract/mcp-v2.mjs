@@ -218,8 +218,10 @@ export const TOOLS_V2 = Object.freeze({
   }),
   create_task: tool({
     since: "2.0.0", risk: "plan", write: true, environments: [], approval: "never",
+    // Materializa una tarea del DAG de la versión vigente del plan (pending_review). Nunca la
+    // ejecuta: encolarla es submit_job. Ver ADR 0004.
     input: { project, plan_version: z.number().int().min(1), task: planTask, idempotency_key },
-    output: z.strictObject({ project, task_id, plan_version: z.number().int().min(1) }),
+    output: z.strictObject({ project, task_id, plan_version: z.number().int().min(1), execution_authorized: z.literal(false) }),
   }),
   get_project_status: tool({
     since: "2.0.0", risk: "read", write: false, environments: [], approval: "never",
@@ -236,7 +238,19 @@ export const TOOLS_V2 = Object.freeze({
   estimate_cost: tool({
     since: "2.0.0", risk: "plan", write: false, environments: ["dev"], approval: "never",
     input: { project, environment, plan_version: z.number().int().min(1) },
-    output: z.strictObject({ project, environment, estimate: cost, assumptions: z.array(z.string()) }),
+    // Determinista y sin LLM (ADR 0004): estimate sale del rango del plan (máximo, basis estimate)
+    // o es unknown; measured solo admite measured o unknown. Nada se inventa.
+    output: z.strictObject({
+      project,
+      environment,
+      plan_version: z.number().int().min(1),
+      estimate: cost,
+      range: z.strictObject({ min_usd_micros: usdMicros, max_usd_micros: usdMicros }).nullable(),
+      budget_usd_micros: usdMicros.nullable(),
+      within_budget: z.boolean().nullable(),
+      measured: cost.refine((c) => c.basis !== "estimate", "measured no admite basis estimate"),
+      assumptions: z.array(z.string().min(1).max(512)).max(16),
+    }).refine((o) => (o.range === null) === (o.estimate.basis === "unknown"), "estimate y range deben coincidir"),
   }),
 
   // Ejecución (v1, sin cambios de entrada).

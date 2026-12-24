@@ -3,13 +3,13 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { operations } from "../core/index.mjs";
-import { lifecycleOperations } from "../core/lifecycle.mjs";
+import { lifecycleOperations, lifecycleReads } from "../core/lifecycle.mjs";
 
 export const SERVER_OPERATIONS = Object.freeze(["list_tasks"]);
 // configure_project no es una herramienta: permite completar el perfil desde plan_project.
 export const LIFECYCLE_GRANTS = Object.freeze([...lifecycleOperations, "configure_project"]);
-// Operaciones de ciclo de vida que persisten estado (todas salvo la consulta de estado).
-export const LIFECYCLE_WRITES = Object.freeze(LIFECYCLE_GRANTS.filter((o) => o !== "get_project_status"));
+// Operaciones de ciclo de vida que persisten estado (todas salvo las de solo lectura).
+export const LIFECYCLE_WRITES = Object.freeze(LIFECYCLE_GRANTS.filter((o) => !lifecycleReads.includes(o)));
 export const WRITE_OPERATIONS = Object.freeze(["submit_job", "cancel_job", "approve_job", "revoke_job", "resolve_job"]);
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/;
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);

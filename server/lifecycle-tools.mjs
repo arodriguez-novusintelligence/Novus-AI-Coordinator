@@ -9,13 +9,16 @@ import { CoordinatorError } from "../core/index.mjs";
 import { errorKind } from "./log.mjs";
 import { TOOLS_V2, ERROR_CODES } from "../contract/mcp-v2.mjs";
 
-export const LIFECYCLE_TOOLS = Object.freeze(["create_project", "register_project", "plan_project", "get_project_status"]);
+export const LIFECYCLE_TOOLS = Object.freeze(["create_project", "register_project", "plan_project", "get_project_status", "create_task", "estimate_cost"]);
 const TEXT = Object.freeze({
   create_project: ["Reservar un proyecto nuevo", "Valida nombre, propietario y colisiones y, sin dry_run, reserva el proyecto. Nunca crea el repositorio; un 404 de GitHub se informa como unconfirmed."],
   register_project: ["Registrar un repositorio existente", "Registra un proyecto sobre un repositorio de GitHub confirmado. No lo modifica ni lo sobrescribe."],
   plan_project: ["Guardar una versión del plan", "Guarda una nueva versión del plan (DAG de tareas, criterios, pruebas y estimación). Devuelve needs_input con preguntas o pending_review; nunca aprueba ni ejecuta."],
   get_project_status: ["Estado de un proyecto", "Estado, perfil y, si se pide, una versión del plan con su huella."],
+  create_task: ["Crear una tarea del plan", "Materializa una tarea del DAG de la versión vigente del plan, sin preguntas abiertas (pending_review). Las dependencias deben coincidir con las del plan. No encola ni ejecuta nada: eso es submit_job."],
+  estimate_cost: ["Estimar el coste de un plan", "Estimación determinista a partir del rango guardado en el plan y del presupuesto del proyecto. Declara la fuente (estimate, measured o unknown); si faltan datos responde null, nunca inventa consumo."],
 });
+const USD = (micros) => micros / 1_000_000;
 const ENVELOPE = Object.freeze({ version: 1, environment: "DEV" });
 // Códigos del núcleo sin equivalente público: se traducen a uno estable del contrato.
 const ERROR_MAP = Object.freeze({ INVALID_DAG: "INVALID_INPUT", UNSUPPORTED_VERSION: "INTERNAL" });
@@ -64,6 +67,17 @@ function toCore(name, a) {
     }
     case "get_project_status":
       return { ...base, ...(a.plan_version !== undefined ? { plan_version: a.plan_version } : {}) };
+    case "create_task": {
+      const t = a.task;
+      return {
+        ...base,
+        idempotency_key: a.idempotency_key,
+        plan_version: a.plan_version,
+        task: { id: t.task_id, title: t.title, kind: t.kind, risk: t.risk, dependencies: t.depends_on },
+      };
+    }
+    case "estimate_cost":
+      return { ...base, plan_version: a.plan_version };
   }
   throw new CoordinatorError("FORBIDDEN");
 }
@@ -114,7 +128,33 @@ function fromCore(name, a, o) {
       }
       return out;
     }
+    case "create_task":
+      return { project: o.project, task_id: o.task_id, plan_version: o.plan_version, execution_authorized: o.execution_authorized };
+    case "estimate_cost":
+      return costOut(a, o);
   }
+}
+
+// Traduce los datos del núcleo al contrato. amount en USD; los micros exactos van en range.
+function costOut(a, o) {
+  const e = o.estimate;
+  const assumptions = [];
+  if (e) assumptions.push(`estimate: máximo del rango del plan v${o.plan_version} (${USD(e.min_usd_micros)}–${USD(e.max_usd_micros)} USD)`);
+  else assumptions.push(`estimate: el plan v${o.plan_version} no tiene estimación; coste desconocido`);
+  assumptions.push(o.budget_usd_micros === null ? "budget: el proyecto no tiene presupuesto fijado" : `budget: tope vigente del proyecto ${USD(o.budget_usd_micros)} USD`);
+  // Hoy ningún trabajo se vincula a tareas del plan: el consumo medido es desconocido.
+  assumptions.push("measured: sin consumo registrado vinculado a este plan");
+  return {
+    project: o.project,
+    environment: a.environment,
+    plan_version: o.plan_version,
+    estimate: e ? { amount: USD(e.max_usd_micros), currency: "USD", basis: "estimate" } : { amount: null, currency: "USD", basis: "unknown" },
+    range: e ? { min_usd_micros: e.min_usd_micros, max_usd_micros: e.max_usd_micros } : null,
+    budget_usd_micros: o.budget_usd_micros,
+    within_budget: o.within_budget,
+    measured: o.measured_usd_micros === null ? { amount: null, currency: "USD", basis: "unknown" } : { amount: USD(o.measured_usd_micros), currency: "USD", basis: "measured" },
+    assumptions,
+  };
 }
 
 const reply = (data, isError = false) => ({
@@ -123,6 +163,8 @@ const reply = (data, isError = false) => ({
 });
 
 export function registerLifecycleTools(server, { actor, lifecycle, names, log = () => {} }) {
+  // Alcance por tarea del perfil (tasks): también acota qué tareas puede crear.
+  const outOfScope = (name, a) => name === "create_task" && actor.tasks?.[a.project] && !actor.tasks[a.project].includes(a.task.task_id);
   for (const name of names) {
     const spec = TOOLS_V2[name];
     server.registerTool(
@@ -142,6 +184,7 @@ export function registerLifecycleTools(server, { actor, lifecycle, names, log = 
       },
       async (args) => {
         try {
+          if (outOfScope(name, args)) throw new CoordinatorError("FORBIDDEN");
           const raw = await lifecycle.request(actor, name, toCore(name, args));
           const out = spec.output.safeParse(fromCore(name, args, raw));
           // Una respuesta del núcleo que no cumple el contrato no se entrega a medias.

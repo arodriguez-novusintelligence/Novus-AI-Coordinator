@@ -16,7 +16,13 @@ export const lifecycleOperations = Object.freeze([
   "register_project",
   "plan_project",
   "get_project_status",
+  "create_task",
+  "estimate_cost",
 ]);
+// Operaciones de solo lectura: no exigen idempotency_key ni escriben eventos.
+export const lifecycleReads = Object.freeze(["get_project_status", "estimate_cost"]);
+const KINDS = ["review", "change"];
+const RISKS = ["ordinary", "low", "medium", "high", "elevated", "critical"];
 const envelope = ["version", "project", "environment"];
 const text = (s) =>
   typeof s === "string" && s.trim().length > 0 && s.length <= 512;
@@ -161,6 +167,47 @@ function metadata(input) {
     policy: "planning_only",
   };
 }
+function taskOf(task) {
+  keys(task, ["id", "title", "kind", "risk", "dependencies"]);
+  check(
+    identifier(task.id) &&
+      typeof task.title === "string" &&
+      task.title.trim().length > 0 &&
+      task.title.length <= 200 &&
+      KINDS.includes(task.kind) &&
+      RISKS.includes(task.risk) &&
+      Array.isArray(task.dependencies) &&
+      task.dependencies.length <= 32 &&
+      task.dependencies.every(identifier) &&
+      new Set(task.dependencies).size === task.dependencies.length,
+  );
+  return {
+    id: task.id,
+    title: task.title,
+    kind: task.kind,
+    risk: task.risk,
+    dependencies: [...task.dependencies],
+  };
+}
+// Estimación determinista a partir de datos guardados. No hay vínculo entre tareas del
+// plan y consumo medido de trabajos, así que el medido se declara desconocido (null).
+function costOf(current, revision, plan, profile) {
+  const estimate = plan.estimate ?? null;
+  const budget = profile.budget_usd_micros ?? null;
+  return {
+    version: 1,
+    environment: "DEV",
+    project: current.project,
+    plan_version: revision,
+    estimate,
+    budget_usd_micros: budget,
+    within_budget:
+      estimate === null || budget === null
+        ? null
+        : estimate.max_usd_micros <= budget,
+    measured_usd_micros: null,
+  };
+}
 function summary(row) {
   return {
     version: 1,
@@ -202,6 +249,9 @@ export class Lifecycle {
  CREATE TABLE IF NOT EXISTS lc_plans_v1(
  project TEXT NOT NULL, revision INTEGER NOT NULL, hash TEXT NOT NULL,
  body TEXT NOT NULL, PRIMARY KEY(project,revision));
+ CREATE TABLE IF NOT EXISTS lc_tasks_v1(
+ project TEXT NOT NULL, revision INTEGER NOT NULL, task_id TEXT NOT NULL,
+ body TEXT NOT NULL, PRIMARY KEY(project,revision,task_id));
  CREATE TABLE IF NOT EXISTS lc_events_v1(
  seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, project TEXT NOT NULL,
  operation TEXT NOT NULL, scope TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, result TEXT NOT NULL);
@@ -261,11 +311,31 @@ export class Lifecycle {
         return out;
       }, false);
     }
+    if (operation === "estimate_cost") {
+      keys(input, [...envelope, "plan_version"]);
+      check(positive(input.plan_version));
+      return s.tx(() => {
+        const current = row();
+        check(current, "NOT_FOUND");
+        const profile = JSON.parse(current.metadata);
+        this.#allow(project, profile.owner);
+        const plan = s.get(
+          "SELECT body FROM lc_plans_v1 WHERE project=? AND revision=?",
+          project,
+          input.plan_version,
+        );
+        check(plan, "NOT_FOUND");
+        return costOf(current, input.plan_version, JSON.parse(plan.body), profile);
+      }, false);
+    }
     check(identifier(input.idempotency_key));
     const actorId = actor.id;
     const scope = digest([actorId, project, operation, input.idempotency_key]);
-    const registration =
-      operation === "plan_project" ? null : structuredClone(metadata(input));
+    const registration = ["create_project", "register_project"].includes(
+      operation,
+    )
+      ? structuredClone(metadata(input))
+      : null;
     const payload = registration
       ? digest({ profile: registration, dry_run: input.dry_run })
       : digest(input);
@@ -296,6 +366,59 @@ export class Lifecycle {
       );
       return result;
     };
+    if (operation === "create_task") {
+      keys(input, [...envelope, "idempotency_key", "plan_version", "task"]);
+      check(positive(input.plan_version));
+      const task = taskOf(input.task);
+      return s.tx(() => {
+        const current = row();
+        check(current, "NOT_FOUND");
+        this.#allow(project, JSON.parse(current.metadata).owner);
+        const prior = replay();
+        if (prior) return prior;
+        const saved = s.get(
+          "SELECT body FROM lc_plans_v1 WHERE project=? AND revision=?",
+          project,
+          input.plan_version,
+        );
+        check(saved, "NOT_FOUND");
+        // Solo sobre la versión vigente y completa del plan (pending_review, sin preguntas).
+        check(current.revision === input.plan_version, "STALE_PLAN");
+        const body = JSON.parse(saved.body);
+        check(body.questions.length === 0, "INVALID_STATE");
+        const planned = body.tasks.find((t) => t.id === task.id);
+        check(planned, "NOT_FOUND");
+        // Las dependencias son las del DAG revisado: no se redefinen al materializar.
+        check(
+          task.dependencies.length === planned.dependencies.length &&
+            task.dependencies.every((d) => planned.dependencies.includes(d)),
+        );
+        check(
+          !s.get(
+            "SELECT 1 FROM lc_tasks_v1 WHERE project=? AND revision=? AND task_id=?",
+            project,
+            input.plan_version,
+            task.id,
+          ),
+          "CONFLICT",
+        );
+        s.run(
+          "INSERT INTO lc_tasks_v1 VALUES(?,?,?,?)",
+          project,
+          input.plan_version,
+          task.id,
+          JSON.stringify({ ...task, deliverable: planned.deliverable }),
+        );
+        return persist({
+          version: 1,
+          environment: "DEV",
+          project,
+          task_id: task.id,
+          plan_version: input.plan_version,
+          execution_authorized: false,
+        });
+      });
+    }
     if (operation === "plan_project")
       return s.tx(() => {
         const current = row();
