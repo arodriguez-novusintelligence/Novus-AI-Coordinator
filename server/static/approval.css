@@ -1,0 +1,72 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 system-ui;
+  background: #091622;
+  color: #e3eef6;
+}
+main {
+  width: min(760px, 92%);
+  margin: 2.5rem auto;
+}
+header {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-bottom: 1.2rem;
+  border-bottom: 1px solid #264052;
+}
+header span,
+button {
+  color: #7ff3d8;
+  background: #143337;
+  border: 1px solid #2c5a5c;
+  border-radius: 6px;
+  padding: 0.5rem 0.9rem;
+  font: inherit;
+  font-weight: 650;
+}
+button {
+  cursor: pointer;
+  margin: 0.4rem 0.6rem 0.4rem 0;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.4rem 1rem;
+  background: #0f2131;
+  border: 1px solid #264052;
+  border-radius: 8px;
+  padding: 1rem;
+}
+dt {
+  color: #9fb6c6;
+}
+dd {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+textarea {
+  width: 100%;
+  min-height: 9rem;
+  font-family: ui-monospace, monospace;
+  background: #0f2131;
+  color: inherit;
+  border: 1px solid #264052;
+  border-radius: 6px;
+}
+.error {
+  color: #ff9d9d;
+}
+.ok {
+  color: #7ff3d8;
+}
+.note {
+  color: #9fb6c6;
+  font-size: 0.9rem;
+}

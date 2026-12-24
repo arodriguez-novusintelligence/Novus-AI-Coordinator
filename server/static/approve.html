@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Novus · Aprobación con passkey</title>
+  <style>/*STYLE*/</style>
+  <main>
+    <header><strong>Novus AI Coordinator</strong><span>Aprobación humana</span></header>
+    <h1>Revisar antes de firmar</h1>
+    <p id="message" role="status">Cargando la operación…</p>
+    <dl id="details" hidden></dl>
+    <p id="expiry" hidden></p>
+    <div id="actions" hidden>
+      <button id="sign" type="button">Firmar con mi passkey</button>
+      <button id="reload" type="button">Generar una solicitud nueva</button>
+    </div>
+    <p class="note">
+      Comprueba proyecto, operación, trabajo, tarea y revisión. La firma solo vale para estos datos
+      exactos, caduca a los 60 segundos y no puede reutilizarse. Si algo no coincide, cierra la página.
+    </p>
+  </main>
+  <script>/*SCRIPT*/</script>
+</html>
