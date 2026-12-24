@@ -46,6 +46,6 @@ Formato del grant:
 
 - Denegación por defecto.
 - PROD se deniega aunque figure en el grant.
-- `tasks` acota qué tareas puede enviar `submit_job` y crear `create_task`.
+- `tasks` acota qué tareas puede enviar `submit_job` y crear `create_task`. Ambas exigen `task_id` en la petición a la matriz (`INVALID_REQUEST` si falta) y devuelven `TASK_NOT_GRANTED` fuera del alcance. El núcleo (`core/lifecycle.mjs`, `inTaskScope`) repite la comprobación de `create_task` con el `tasks` del perfil antes de la repetición idempotente. Así una llamada directa al núcleo tampoco materializa una tarea fuera de alcance, y restringir el perfil impide repetir con la misma clave una creación anterior (`FORBIDDEN`).
 - En la configuración del servidor los grants no llevan entornos: el núcleo solo admite DEV, así que conceder `estimate_cost` equivale a concederlo en DEV.
 - El catálogo anunciado (`visibleTools`) solo incluye las herramientas concedidas en al menos un proyecto.

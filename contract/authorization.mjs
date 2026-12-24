@@ -30,6 +30,7 @@ export const RISK_OF = Object.freeze(Object.fromEntries(Object.entries(TOOLS_V2)
 /**
  * grant = { projects: { [project]: { operations: string[], environments?: string[], tasks?: string[] } } }
  * request = { operation, project?, environment?, task_id?, configures? }
+ * task_id es obligatorio en submit_job y create_task: ambas se limitan al alcance tasks del grant.
  * configures = true cuando plan_project incluye profile: exige también configure_project.
  * Devuelve { allowed, reason }.
  */
@@ -62,7 +63,8 @@ export function authorize(grant, request) {
   if (op === "plan_project" && request.configures === true && !g.operations.includes("configure_project"))
     return deny("CONFIGURE_NOT_GRANTED");
 
-  if (op === "submit_job") {
+  // submit_job y create_task actúan sobre una tarea concreta: mismo alcance por tarea.
+  if (op === "submit_job" || op === "create_task") {
     const t = request.task_id;
     if (typeof t !== "string" || !ID_PATTERN.test(t)) return deny("INVALID_REQUEST");
     // Si el grant acota tareas, solo esas; si no las acota, el núcleo decide qué tareas existen.

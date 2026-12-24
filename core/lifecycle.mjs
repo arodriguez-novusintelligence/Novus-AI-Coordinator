@@ -11,6 +11,15 @@ import {
 } from "./policy.mjs";
 import { inspectRepository, repositoryId } from "./lifecycle-git.mjs";
 
+// Sin tasks, el perfil no acota tareas; con tasks, solo las de su lista para ese proyecto.
+export function inTaskScope(actor, project, taskId) {
+  const tasks = actor?.tasks;
+  if (tasks === undefined) return true;
+  if (!object(tasks)) return false;
+  if (!Object.hasOwn(tasks, project)) return true;
+  return Array.isArray(tasks[project]) && tasks[project].includes(taskId);
+}
+
 export const lifecycleOperations = Object.freeze([
   "create_project",
   "register_project",
@@ -370,6 +379,9 @@ export class Lifecycle {
       keys(input, [...envelope, "idempotency_key", "plan_version", "task"]);
       check(positive(input.plan_version));
       const task = taskOf(input.task);
+      // Alcance por tarea del perfil (tasks): se aplica en el núcleo, no solo en el adaptador,
+      // y antes de la repetición idempotente, para que restringir el perfil también corte las repeticiones.
+      check(inTaskScope(actor, project, task.id), "FORBIDDEN");
       return s.tx(() => {
         const current = row();
         check(current, "NOT_FOUND");

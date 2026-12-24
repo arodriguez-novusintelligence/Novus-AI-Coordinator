@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Lifecycle, lifecycleOperations, lifecycleReads } from "../../core/lifecycle.mjs";
+import { Lifecycle, lifecycleOperations, lifecycleReads, inTaskScope } from "../../core/lifecycle.mjs";
 
 const actor = { id: "planner", grants: { alpha: lifecycleOperations, beta: lifecycleOperations } };
 const base = { version: 1, project: "alpha", environment: "DEV" };
@@ -184,4 +184,32 @@ test("estimate_cost: rechazos de esquema, autorización y recursos inexistentes"
     await assert.rejects(call("estimate_cost", bad), { code: "INVALID_INPUT" });
   await assert.rejects(call("estimate_cost", { ...base, plan_version: 1 }, { id: "x", grants: { alpha: ["get_project_status"] } }), { code: "FORBIDDEN" });
   await assert.rejects(call("estimate_cost", { ...base, environment: "PROD", plan_version: 1 }), { code: "FORBIDDEN" });
+});
+
+test("create_task aplica el alcance por tarea del perfil en el núcleo, también antes de repetir", async (t) => {
+  const call = setup(t);
+  await call("create_project", create);
+  await call("plan_project", plan);
+  const scoped = { ...actor, tasks: { alpha: ["api"] } };
+  // Llamada directa a Lifecycle.request, sin adaptador MCP: ui está fuera del alcance.
+  await assert.rejects(call("create_task", ct(), scoped), { code: "FORBIDDEN" });
+  const api = ct({ idempotency_key: "t-api", task: task({ id: "api", kind: "review", dependencies: [] }) });
+  assert.equal((await call("create_task", api, scoped)).task_id, "api");
+  // Formas inválidas del alcance: se deniega por defecto.
+  await assert.rejects(call("create_task", ct({ idempotency_key: "t-x" }), { ...actor, tasks: { alpha: "ui" } }), { code: "FORBIDDEN" });
+  await assert.rejects(call("create_task", ct({ idempotency_key: "t-y" }), { ...actor, tasks: ["ui"] }), { code: "FORBIDDEN" });
+  // Creada sin restricción, la repetición con la misma clave tras restringir el perfil no se devuelve.
+  const out = await call("create_task", ct());
+  assert.equal(out.task_id, "ui");
+  assert.deepEqual(await call("create_task", ct()), out);
+  await assert.rejects(call("create_task", ct(), scoped), { code: "FORBIDDEN" });
+});
+
+test("inTaskScope: sin tasks o sin el proyecto en tasks no acota; con lista, solo sus tareas", () => {
+  assert.equal(inTaskScope({ id: "a" }, "alpha", "ui"), true);
+  assert.equal(inTaskScope({ id: "a", tasks: { beta: ["x"] } }, "alpha", "ui"), true);
+  assert.equal(inTaskScope({ id: "a", tasks: { alpha: ["api"] } }, "alpha", "api"), true);
+  assert.equal(inTaskScope({ id: "a", tasks: { alpha: ["api"] } }, "alpha", "ui"), false);
+  assert.equal(inTaskScope({ id: "a", tasks: { alpha: null } }, "alpha", "ui"), false);
+  assert.equal(inTaskScope({ id: "a", tasks: "alpha" }, "alpha", "ui"), false);
 });

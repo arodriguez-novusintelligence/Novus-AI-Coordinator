@@ -6,6 +6,7 @@
 // indicador del cliente para decidirlo.
 import { z } from "zod";
 import { CoordinatorError } from "../core/index.mjs";
+import { inTaskScope } from "../core/lifecycle.mjs";
 import { errorKind } from "./log.mjs";
 import { TOOLS_V2, ERROR_CODES } from "../contract/mcp-v2.mjs";
 
@@ -163,8 +164,9 @@ const reply = (data, isError = false) => ({
 });
 
 export function registerLifecycleTools(server, { actor, lifecycle, names, log = () => {} }) {
-  // Alcance por tarea del perfil (tasks): también acota qué tareas puede crear.
-  const outOfScope = (name, a) => name === "create_task" && actor.tasks?.[a.project] && !actor.tasks[a.project].includes(a.task.task_id);
+  // Alcance por tarea del perfil (tasks): también acota qué tareas puede crear. El núcleo lo
+  // vuelve a comprobar (misma función) antes de la repetición idempotente; aquí se corta antes.
+  const outOfScope = (name, a) => name === "create_task" && !inTaskScope(actor, a.project, a.task.task_id);
   for (const name of names) {
     const spec = TOOLS_V2[name];
     server.registerTool(

@@ -14,7 +14,7 @@ El adaptador del servidor debe exigir además las autorizaciones de entorno ante
 | register_project | Igual que create_project | Exige que el repositorio exista y corresponda al nombre solicitado. |
 | plan_project | expected_version, scope, acceptance, architecture, decisions, tasks, api, data, tests, questions, estimate y profile opcional | Guarda una nueva versión de la propuesta tras validar el grafo y el presupuesto. |
 | get_project_status | plan_version opcional | Devuelve estado y perfil. Si se solicita, incluye una versión del plan y su huella. |
-| create_task | plan_version y task (id, title, kind, risk, dependencies) | Guarda en lc_tasks_v1 una tarea del DAG de la versión vigente sin preguntas abiertas. Las dependencias deben coincidir con el plan. No crea trabajos. |
+| create_task | plan_version y task (id, title, kind, risk, dependencies) | Guarda en lc_tasks_v1 una tarea del DAG de la versión vigente sin preguntas abiertas. Las dependencias deben coincidir con el plan. Si el actor trae `tasks` para el proyecto, solo admite esas tareas (FORBIDDEN, antes de la repetición idempotente). No crea trabajos. |
 | estimate_cost | plan_version | Lectura: estimación del plan, presupuesto vigente, within_budget y medido (null). No escribe eventos. |
 
 El nombre del repositorio usa el formato propietario/nombre. stack es una lista de textos. account_ref es una referencia interna y region un identificador. budget_usd_micros es un tope entero no negativo. El valor omitido queda en null. La única política de esta fase es planning_only. Un dry_run verdadero para altas comprueba la política y consulta GitHub sin reservar ni registrar cambios.
