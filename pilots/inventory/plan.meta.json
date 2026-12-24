@@ -1,0 +1,187 @@
+{
+  "plan": "plan.json",
+  "note": "Metadatos de reparto fuera del esquema estricto de plan_project (contract/mcp-v2.mjs no admite campos adicionales por tarea). title, kind y risk siguen el esquema de tarea de create_task. Las estimaciones son horas de agente orientativas, no medidas.",
+  "project": "novus-inventory",
+  "tasks": {
+    "inv-01-contract-freeze": {
+      "title": "Congelar contrato, modelo de datos y seguridad",
+      "agent": "claude",
+      "kind": "review",
+      "risk": "medium",
+      "complexity": "bajo",
+      "estimate_hours": { "min": 1, "max": 3 },
+      "files": ["docs/openapi.json", "docs/data-model.md", "docs/security.md"],
+      "tests": ["pilots/inventory/tests/inventory.test.mjs adaptado al repositorio de la aplicación"]
+    },
+    "inv-02-repo-bootstrap": {
+      "title": "Plantilla mínima del monorepo",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "low",
+      "complexity": "bajo",
+      "estimate_hours": { "min": 1, "max": 3 },
+      "files": ["package.json", "apps/web/", "services/api/", "infra/", "README.md", ".env.example"],
+      "tests": ["npm run lint", "npm run build", "prueba vacía de cada paquete"]
+    },
+    "inv-03-ci-base": {
+      "title": "Workflow de PR con quality gates",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "medium",
+      "complexity": "medio",
+      "estimate_hours": { "min": 1, "max": 3 },
+      "files": [".github/workflows/ci.yml", ".github/dependabot.yml"],
+      "tests": ["ejecución verde en el PR", "fallo provocado por un secreto ficticio en rama de prueba"]
+    },
+    "inv-04-api-domain": {
+      "title": "Dominio puro de la API",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "medium",
+      "complexity": "medio",
+      "estimate_hours": { "min": 2, "max": 5 },
+      "files": ["services/api/src/domain/", "services/api/src/validation/", "services/api/test/domain/"],
+      "tests": ["cálculo de cantidad y estado", "hash canónico", "validación estricta (CA-PRD-08, CA-SEG-02)"]
+    },
+    "inv-05-data-layer": {
+      "title": "Capa de datos DynamoDB transaccional",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "high",
+      "complexity": "alto",
+      "estimate_hours": { "min": 4, "max": 8 },
+      "files": ["services/api/src/data/", "services/api/test/integration/data/", "docker-compose.test.yml"],
+      "tests": ["CA-PRD-02 concurrente", "CA-CON-01", "CA-MOV-03 simultáneo", "CA-MOV-04", "CA-PRD-04", "TTL caducado"]
+    },
+    "inv-06-auth-api": {
+      "title": "Enrutador, roles y registro seguro",
+      "agent": "claude",
+      "kind": "change",
+      "risk": "high",
+      "complexity": "medio",
+      "estimate_hours": { "min": 2, "max": 5 },
+      "files": ["services/api/src/http/", "services/api/src/auth/", "services/api/src/log/", "services/api/test/auth/"],
+      "tests": ["matriz rol × operación contra security.md", "CA-AUT-04", "CA-AUT-05", "CA-SEG-05"]
+    },
+    "inv-07-api-products": {
+      "title": "Operaciones de productos",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "medium",
+      "complexity": "medio",
+      "estimate_hours": { "min": 2, "max": 4 },
+      "files": ["services/api/src/handlers/products.ts", "services/api/test/integration/products/"],
+      "tests": ["CA-PRD-01 a CA-PRD-08", "CA-STK-01"]
+    },
+    "inv-08-api-movements": {
+      "title": "Operaciones de movimientos",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "high",
+      "complexity": "alto",
+      "estimate_hours": { "min": 3, "max": 6 },
+      "files": ["services/api/src/handlers/movements.ts", "services/api/test/integration/movements/"],
+      "tests": ["CA-MOV-01 a CA-MOV-08", "CA-CON-01"]
+    },
+    "inv-09-api-stock-dashboard-audit": {
+      "title": "Existencias, dashboard y auditoría",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "medium",
+      "complexity": "medio",
+      "estimate_hours": { "min": 2, "max": 4 },
+      "files": ["services/api/src/handlers/stock.ts", "services/api/src/handlers/dashboard.ts", "services/api/src/handlers/audit.ts", "services/api/test/integration/"],
+      "tests": ["CA-STK-02", "CA-STK-03", "CA-DSH-01", "CA-DSH-02", "CA-AUD-01", "CA-AUD-02"]
+    },
+    "inv-10-web-shell": {
+      "title": "Shell de la SPA y autenticación",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "medium",
+      "complexity": "medio",
+      "estimate_hours": { "min": 3, "max": 6 },
+      "files": ["apps/web/src/auth/", "apps/web/src/api/", "apps/web/src/layout/", "apps/web/src/i18n/"],
+      "tests": ["componentes de login y rutas por rol", "CA-UI-02", "CA-UI-03"]
+    },
+    "inv-11-web-catalog-stock": {
+      "title": "Vistas de productos e inventario",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "low",
+      "complexity": "medio",
+      "estimate_hours": { "min": 3, "max": 6 },
+      "files": ["apps/web/src/features/products/", "apps/web/src/features/stock/"],
+      "tests": ["componentes", "accesibilidad automática", "CA-UI-01"]
+    },
+    "inv-12-web-movements-dashboard": {
+      "title": "Vistas de movimientos, dashboard y auditoría",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "low",
+      "complexity": "medio",
+      "estimate_hours": { "min": 3, "max": 6 },
+      "files": ["apps/web/src/features/movements/", "apps/web/src/features/dashboard/", "apps/web/src/features/audit/"],
+      "tests": ["componentes", "clave de idempotencia estable en reintentos de la UI", "CA-UI-01"]
+    },
+    "inv-13-terraform-dev": {
+      "title": "Terraform DEV (solo plan)",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "elevated",
+      "complexity": "alto",
+      "estimate_hours": { "min": 4, "max": 8 },
+      "files": ["infra/modules/", "infra/envs/dev/", "infra/README.md"],
+      "tests": ["terraform fmt -check", "terraform validate", "análisis estático de IaC", "CA-SEG-03", "CA-DUR-01", "CA-OBS-01", "CA-COS-01"]
+    },
+    "inv-14-cicd-dev": {
+      "title": "Entrega DEV gobernada",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "elevated",
+      "complexity": "alto",
+      "estimate_hours": { "min": 3, "max": 6 },
+      "files": [".github/workflows/deploy-dev.yml", "scripts/smoke.mjs"],
+      "tests": ["plan publicado con hash", "apply bloqueado sin aprobación de entorno", "CA-IAC-01", "CA-CI-01"]
+    },
+    "inv-15-e2e-concurrency": {
+      "title": "End-to-end, funcional y concurrencia",
+      "agent": "codex",
+      "kind": "change",
+      "risk": "medium",
+      "complexity": "alto",
+      "estimate_hours": { "min": 3, "max": 6 },
+      "files": ["e2e/", "services/api/test/load/", "fixtures/"],
+      "tests": ["CA-UI-01", "CA-ACC-01", "CA-CON-01", "CA-REN-01", "CA-DAT-01"]
+    },
+    "inv-16-security-review": {
+      "title": "Revisión de seguridad API, IAM, IaC y CI",
+      "agent": "claude",
+      "kind": "review",
+      "risk": "elevated",
+      "complexity": "medio",
+      "estimate_hours": { "min": 2, "max": 4 },
+      "files": ["services/api/", "infra/", ".github/workflows/", "docs/security.md"],
+      "tests": ["CA-SEG-01 a CA-SEG-05", "CA-ALC-01", "revisión de políticas IAM"]
+    },
+    "inv-17-ops-docs": {
+      "title": "Manual de operación, recuperación y rollback",
+      "agent": "claude",
+      "kind": "change",
+      "risk": "low",
+      "complexity": "bajo",
+      "estimate_hours": { "min": 1, "max": 3 },
+      "files": ["docs/operacion.md", "docs/rollback.md", "docs/coste.md"],
+      "tests": ["enlaces y comandos revisados contra el workflow real"]
+    },
+    "inv-18-acceptance-review": {
+      "title": "Revisión final de aceptación y evidencias",
+      "agent": "claude",
+      "kind": "review",
+      "risk": "medium",
+      "complexity": "medio",
+      "estimate_hours": { "min": 1, "max": 3 },
+      "files": ["docs/aceptacion.md"],
+      "tests": ["trazabilidad de cada CA a evidencia verificable"]
+    }
+  }
+}
