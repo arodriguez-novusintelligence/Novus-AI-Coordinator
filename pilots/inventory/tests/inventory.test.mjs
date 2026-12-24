@@ -288,3 +288,39 @@ test("el mapeo de la plantilla node-web/v1 cubre las rutas base del contrato", (
   }
   assert.ok(plan.tasks.find((t) => t.task_id === "inv-02-repo-bootstrap").deliverable.includes("templates/node-web/v1"));
 });
+
+test("ClientRequestToken: codificación acotada (≤ 36), determinista y distinta por transacción física", async () => {
+  const model = read("data-model.md");
+  const sec = model.slice(model.indexOf("**`ClientRequestToken`**"), model.indexOf("### T1 ·"));
+  assert.match(sec, /primeros 32 caracteres hexadecimales/);
+  assert.match(sec, /de 1 a \*\*36 caracteres\*\*/);
+  assert.match(sec, /`\^\[0-9a-f\]\{32\}\$`/);
+  assert.match(sec, /solo deduplica por token durante 10 minutos/);
+  assert.match(sec, /n²\/2¹²⁹/);
+  assert.doesNotMatch(model, /se deriva como `sha256\(/i, "sin SHA-256 completo como token");
+  const documented = Number(sec.match(/siempre \*\*(\d+) caracteres\*\*/)[1]);
+  const max = Number(sec.match(/de 1 a \*\*(\d+) caracteres\*\*/)[1]);
+  assert.ok(documented <= max && max === 36, `longitud documentada ${documented} ≤ ${max}`);
+
+  // Implementación de referencia de la derivación documentada.
+  const { createHash } = await import("node:crypto");
+  const canon = (v) =>
+    Array.isArray(v)
+      ? `[${v.map(canon).join(",")}]`
+      : v && typeof v === "object"
+        ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}`
+        : JSON.stringify(v);
+  const token = (pk, requestHash, tx) =>
+    createHash("sha256").update(canon([pk, requestHash, tx])).digest("hex").slice(0, documented);
+  const pk = "IDEMP#user-1#" + "a".repeat(64);
+  const rh = "b".repeat(64);
+  const tx = { expectedVersion: 3, qtyBefore: 10, qtyAfter: 0, movementId: "01HZZZZZZZZZZZZZZZZZZZZZZA", eventId: "01HZZZZZZZZZZZZZZZZZZZZZZB", at: "2026-12-24T10:00:00.000Z" };
+  const t1 = token(pk, rh, tx);
+  assert.match(t1, /^[0-9a-f]{32}$/);
+  assert.ok(t1.length <= max);
+  assert.equal(token(pk, rh, { ...tx }), t1, "estable al reenviar la misma transacción");
+  assert.equal(token(pk, rh, Object.fromEntries(Object.entries(tx).reverse())), t1, "independiente del orden de claves");
+  for (const change of [{ expectedVersion: 4 }, { movementId: "01HZZZZZZZZZZZZZZZZZZZZZZC" }, { at: "2026-12-24T10:00:00.001Z" }])
+    assert.notEqual(token(pk, rh, { ...tx, ...change }), t1, `cambia al recalcular: ${Object.keys(change)}`);
+  assert.ok(createHash("sha256").update("x").digest("hex").length > max, "el digest completo excedería el límite");
+});
