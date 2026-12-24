@@ -253,3 +253,38 @@ test("la especificación no contiene datos reales, identificadores de cuenta ni 
     );
   }
 });
+
+test("T3: la idempotencia se consulta antes de decidir por el estado del producto", () => {
+  const model = read("data-model.md");
+  const t3 = model.slice(model.indexOf("### T3"), model.indexOf("### T4"));
+  const idemp = t3.indexOf("**Consulta de idempotencia obligatoria**");
+  const product = t3.indexOf("`GetItem PRODUCT#id/META`");
+  const stock = t3.indexOf("409 INSUFFICIENT_STOCK", product);
+  assert.ok(idemp > 0 && idemp < product && product < stock, "IDEMP fuerte antes de leer y decidir por el producto");
+  assert.match(t3, /Antes de devolver cualquiera de estos rechazos\*\* se repite la consulta del paso 2/);
+  assert.match(t3, /vuelta al \*\*paso 2\*\*/, "los reintentos vuelven a consultar la clave");
+  assert.match(model, /\| AP-12 \|[^\n]*\*\*obligatoria\*\*/);
+  // ClientRequestToken por transacción física, no por intención.
+  assert.match(model, /`ClientRequestToken`\*\*[^\n]*transacción física/);
+  assert.doesNotMatch(model, /ClientRequestToken` derivado de la clave de idempotencia/);
+  const req = read("requirements.md");
+  assert.match(req, /CA-MOV-03[\s\S]*?aunque el stock restante ya no permita la salida/);
+  assert.match(req, /CA-MOV-04[\s\S]*?incluso si ya no queda stock[\s\S]*?422 `IDEMPOTENCY_KEY_REUSED`/);
+});
+
+test("HTTP API frente a REST consta como decisión pendiente en questions, decisions y architecture.md", () => {
+  assert.ok(plan.questions.some((q) => /HTTP API/.test(q) && /REST/.test(q)), "questions");
+  assert.ok(plan.decisions.some((d) => /DECISIÓN PENDIENTE DP-01/.test(d) && /REST/.test(d)), "decisions");
+  assert.match(read("architecture.md"), /Decisión pendiente \(DP-01\): API Gateway HTTP API \(v2\) frente a REST API \(v1\)/);
+});
+
+test("el mapeo de la plantilla node-web/v1 cubre las rutas base del contrato", () => {
+  const arch = read("architecture.md");
+  const map = arch.slice(arch.indexOf("## 8."));
+  assert.equal(spec.servers[0].url, "/api");
+  for (const [base, path, id] of [["GET /api/health", "/health", "getHealth"], ["GET /api/me", "/me", "getCurrentUser"]]) {
+    assert.ok(map.includes("`" + base + "`") && map.includes("`GET " + path + "` · `" + id + "`"), base);
+    assert.equal(spec.paths[path].get.operationId, id);
+  }
+  assert.ok(plan.tasks.find((t) => t.task_id === "inv-02-repo-bootstrap").deliverable.includes("templates/node-web/v1"));
+});

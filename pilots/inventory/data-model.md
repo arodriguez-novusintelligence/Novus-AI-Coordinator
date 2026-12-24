@@ -51,20 +51,22 @@ La clave de idempotencia se almacena como hash para no conservar valores elegido
 | AP-09 | `listMovements` | `Query GSI1 PK=MOVEMENTS#<mes>` desde el mes de `to` hacia atrás hasta `from` (máx. 366 días); `type`, `reason`, `userId` como filtro. Con `productId` se usa AP-08 | Eventual |
 | AP-10 | `getDashboard` | AP-02 con proyección de `qty`, `minStock`, `active` y conteo en la Lambda; 10 recientes con AP-09 `Limit=10`; 7 días con AP-09 acotado por ULID | Eventual |
 | AP-11 | `listAuditEvents` | Por fechas: `Query PK=AUDIT#<mes>`; por entidad: `Query GSI1 PK=AUDITENTITY#id`; `actor` y `entityType` como filtro | Fuerte (base) o eventual (GSI) |
-| AP-12 | Idempotencia | `GetItem PK=IDEMP#...` con lectura fuerte solo cuando la transacción falla por la condición de idempotencia | Fuerte |
+| AP-12 | Idempotencia | `GetItem PK=IDEMP#...` con lectura fuerte **obligatoria** tras validar identidad y entrada y antes de decidir por el estado del producto (T3 paso 2), y de nuevo antes de reintentar o de devolver cualquier rechazo decidido por el producto o por un conflicto | Fuerte |
 
 Las consultas con `FilterExpression` pueden devolver páginas con menos de `limit` elementos; el cursor (`LastEvaluatedKey` en base64url, validado contra la forma esperada del índice) permite continuar. Este diseño se dimensiona para pymes de hasta unos 10 000 productos; por encima, la búsqueda por fragmento y el dashboard requerirían un contador materializado o un motor de búsqueda, fuera de alcance.
 
 ## 4. Transacciones y condiciones
 
-Todas las escrituras usan `TransactWriteItems` con valores de expresión parametrizados (nunca concatenación de cadenas) y `ClientRequestToken` derivado de la clave de idempotencia cuando existe (protección adicional de 10 minutos del propio DynamoDB).
+Todas las escrituras usan `TransactWriteItems` con valores de expresión parametrizados, nunca concatenación de cadenas.
+
+**`ClientRequestToken`** (protección adicional de 10 minutos del propio DynamoDB): identifica una **transacción física**, no una intención. Se deriva como `sha256(PK de idempotencia ‖ requestHash ‖ forma canónica de la transacción)`. Esa forma canónica incluye versión esperada, `qtyBefore`/`qtyAfter`, `movementId`, `eventId` y fechas. Cuando la Lambda recalcula un intento porque cambian la versión, los ULID o las fechas, el token también cambia. Solo se reutiliza al reenviar byte a byte la misma transacción, por ejemplo en el reintento del SDK tras un error de red o un tiempo de espera. Así se evita `IdempotentParameterMismatchException` y se impide que DynamoDB confunda dos intentos distintos. La idempotencia de negocio no depende del token: la garantizan el registro `IDEMP` y su condición.
 
 ### T1 · Alta de producto (`createProduct`)
 
 1. `Put PRODUCT#id/META` con `qty = 0`, `version = 1`, `active = true`, GSI1 y, si `minStock > 0`, `GSI2PK = LOWSTOCK` (0 < mínimo). Condición: `attribute_not_exists(PK)`.
 2. `Put SKU#<SKU>/SKU` con `productId`. Condición: `attribute_not_exists(PK)` → si falla, `409 SKU_CONFLICT`.
 3. `Put AUDIT#<mes>/<eventId>` con `action = product.created`. Condición: `attribute_not_exists(PK)`.
-4. Opcional, si llega `Idempotency-Key`: `Put IDEMP#...` (ver T4).
+4. Opcional, si llega `Idempotency-Key`: consulta fuerte previa del registro, como en T3 paso 2 y antes de decidir por el SKU, y `Put IDEMP#...` en la transacción (ver T4).
 
 La unicidad del SKU depende de la condición sobre el ítem de reserva, no de una consulta previa, por lo que dos altas simultáneas no pueden tener éxito ambas.
 
@@ -77,20 +79,21 @@ La unicidad del SKU depende de la condición sobre el ítem de reserva, no de un
 
 Secuencia en la Lambda:
 
-1. Validar la entrada y exigir `Idempotency-Key` (`400` si falta).
-2. `GetItem PRODUCT#id/META` con lectura fuerte → `404` si no existe, `409 PRODUCT_INACTIVE` si está inactivo.
-3. Calcular `qtyAfter = qty ± quantity`. Si `qtyAfter < 0` → `409 INSUFFICIENT_STOCK` sin escribir.
-4. `TransactWriteItems` con cuatro ítems:
+1. Validar identidad, rol y entrada, calcular `requestHash` y exigir `Idempotency-Key` (`400` si falta o no es válida).
+2. **Consulta de idempotencia obligatoria**: `GetItem IDEMP#<sub>#<hash>/IDEMP` con lectura fuerte, tratando un registro con `ttl` vencido como inexistente. Si el registro tiene el mismo `requestHash`, se repite la respuesta guardada con `Idempotent-Replayed: true`. Si es distinto, se devuelve `422 IDEMPOTENCY_KEY_REUSED`. En ambos casos no se lee el producto ni se escribe nada. Este paso se ejecuta **antes** de decidir por el estado del producto. Por eso una repetición de una salida ya aplicada (p. ej. `OUT` de 10 sobre stock 10, que deja 0) devuelve la respuesta original y no un `409 INSUFFICIENT_STOCK`. Por la misma razón, la misma clave con otro cuerpo devuelve `422` aunque ya no quede stock.
+3. `GetItem PRODUCT#id/META` con lectura fuerte para obtener `version`, `active`, `qty` y `minStock`.
+4. Decidir por el estado del producto: no existe → `404`, inactivo → `409 PRODUCT_INACTIVE`, `qtyAfter = qty ± quantity < 0` → `409 INSUFFICIENT_STOCK`. **Antes de devolver cualquiera de estos rechazos** se repite la consulta del paso 2. Una petición simultánea con la misma clave puede haberse confirmado entre los pasos 2 y 3. Si ahora existe el registro, se responde como en el paso 2. Ninguno de estos rechazos escribe.
+5. `TransactWriteItems` con cuatro ítems y el `ClientRequestToken` de esta transacción física:
    - `Update PRODUCT#id/META`: `SET qty = :qtyAfter, version = :v + 1, updatedAt, updatedBy` y `SET`/`REMOVE GSI2PK` según `qtyAfter < minStock`. Condición: `version = :v AND active = :true AND qty = :qtyBefore AND :qtyAfter >= :zero`.
    - `Put MOVEMENT#mid/META` con `qtyBefore`, `qtyAfter`, `userId`, `userRole` (del token), GSI1 y GSI2. Condición: `attribute_not_exists(PK)`.
-   - `Put AUDIT#<mes>/<eventId>` con `action = movement.recorded`. Condición: `attribute_not_exists(PK)`.
+   - `Put AUDIT#<mes>/<eventId>` con `action = movement.recorded`, `entityType = movement` y `entityId = movementId`. Condición: `attribute_not_exists(PK)`.
    - `Put IDEMP#<sub>#<hash>/IDEMP` con `requestHash`, respuesta y `ttl`. Condición: `attribute_not_exists(PK) OR #ttl < :now`.
-5. Si la transacción se cancela, se inspeccionan los `CancellationReasons`:
-   - Falla la condición de idempotencia → `GetItem` fuerte del registro: mismo `requestHash` → repetir la respuesta guardada con `Idempotent-Replayed: true`; distinto → `422 IDEMPOTENCY_KEY_REUSED`.
-   - Falla la condición del producto → releer y repetir desde el paso 2 hasta 3 intentos con espera aleatoria; agotados → `409 CONCURRENT_UPDATE` con `retryable: true` (el cliente reintenta con la misma clave sin riesgo de doble aplicación).
-   - `TransactionConflict` o estrangulamiento → igual que el caso anterior.
+6. Si la transacción se cancela, se inspeccionan los `CancellationReasons`:
+   - Falla la condición de idempotencia → consulta fuerte del paso 2. Con el mismo `requestHash` se repite la respuesta guardada. Con otro, `422 IDEMPOTENCY_KEY_REUSED`.
+   - Falla la condición del producto, hay `TransactionConflict` o hay estrangulamiento → espera aleatoria y vuelta al **paso 2**, no al 3, hasta 3 intentos. Cada intento genera ULID, fechas y `ClientRequestToken` nuevos. Agotados los intentos, se repite la consulta del paso 2 y, si sigue sin registro, se devuelve `409 CONCURRENT_UPDATE` con `retryable: true`. El cliente puede reintentar con la misma clave sin riesgo de doble aplicación.
+   - Error de red o tiempo de espera sin respuesta → se reenvía la **misma** transacción con el mismo `ClientRequestToken`. Si se agotan los reenvíos, se consulta el paso 2 antes de responder.
 
-Antes del paso 2 se puede consultar el registro de idempotencia para responder repeticiones sin leer el producto; es una optimización, la garantía la da la condición del paso 4.
+La condición transaccional del paso 5 sigue siendo la garantía de atomicidad y de stock no negativo. La consulta del paso 2 decide qué respuesta corresponde a una clave ya usada, pero no sustituye a la condición `IDEMP` de la transacción. Esa condición resuelve las carreras entre peticiones simultáneas con la misma clave.
 
 **Por qué el stock nunca es negativo**: la cantidad escrita es exactamente `qtyAfter`, calculada sobre la `qtyBefore` leída, y la escritura solo se confirma si la versión y la cantidad no han cambiado desde la lectura. Cualquier escritura concurrente incrementa la versión e invalida las demás, que vuelven a leer y recalcular. La comprobación `:qtyAfter >= :zero` en la condición es una defensa adicional.
 
@@ -99,7 +102,7 @@ Antes del paso 2 se puede consultar el registro de idempotencia para responder r
 ### T4 · Registro de idempotencia
 
 - Alcance: `(sub, clave)`. Duración: 24 h. DynamoDB puede tardar en borrar ítems caducados; la condición `#ttl < :now` trata un registro caducado como inexistente.
-- `requestHash` cubre método, ruta y cuerpo canónico (claves ordenadas, sin espacios). Una misma clave con otro producto, tipo o cantidad produce `422`.
+- `requestHash` cubre método, ruta y cuerpo canónico (claves ordenadas, sin espacios). Una misma clave con otro producto, tipo o cantidad produce `422`, también cuando el producto ya no tiene stock o está inactivo. El motivo es que la consulta de T3 paso 2 precede a cualquier decisión por el estado del producto.
 - Tras 24 h una clave puede reutilizarse y generaría un movimiento nuevo; el cliente debe generar una clave por intención (UUID v4).
 
 ## 5. Auditoría
@@ -121,5 +124,5 @@ Antes del paso 2 se puede consultar el registro de idempotencia para responder r
 Pruebas previstas (tareas `inv-05` e `inv-15` del [plan](plan.json)):
 
 - Unitarias del dominio (cálculo de `qtyAfter`, estado, hash canónico) sin AWS.
-- Integración con DynamoDB Local en CI: unicidad de SKU concurrente, 20 salidas paralelas sobre stock 10 (CA-CON-01), repetición idempotente simultánea (CA-MOV-03), clave reutilizada (CA-MOV-04), conflicto de versión (CA-PRD-04) y TTL caducado.
+- Integración con DynamoDB Local en CI: unicidad de SKU concurrente, 20 salidas paralelas sobre stock 10 (CA-CON-01), repetición idempotente simultánea y repetición tras agotar el stock (CA-MOV-03), clave reutilizada también sin stock (CA-MOV-04), `ClientRequestToken` distinto por intento físico, conflicto de versión (CA-PRD-04) y TTL caducado.
 - Las pruebas contra DEV solo se ejecutan tras un aprovisionamiento autorizado.

@@ -773,7 +773,7 @@
           "Movements"
         ],
         "summary": "Registrar entrada o salida",
-        "description": "Actualiza la cantidad (condición de versión), crea el movimiento, la auditoría y el registro de idempotencia en una única TransactWriteItems. Una repetición con la misma clave y el mismo contenido devuelve el resultado original con `Idempotent-Replayed: true`; con distinto contenido, 422.",
+        "description": "Actualiza la cantidad (condición de versión), crea el movimiento, la auditoría y el registro de idempotencia en una única TransactWriteItems. La clave se consulta (lectura fuerte) antes de decidir por el estado del producto: una repetición con la misma clave y el mismo contenido devuelve el resultado original con `Idempotent-Replayed: true` aunque ya no quede stock; con distinto contenido, 422 también sin stock. Antes de devolver 404, 409 o CONCURRENT_UPDATE se vuelve a consultar la clave.",
         "security": [
           {
             "cognitoJwt": [

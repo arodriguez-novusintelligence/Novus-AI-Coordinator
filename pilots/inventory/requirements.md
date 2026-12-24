@@ -212,13 +212,13 @@ Requisitos: RF-MOV-02, RF-MOV-03
 Requisitos: RF-MOV-04
 - **Dado** un `OUT` de 2 aceptado con la clave K sobre un producto con cantidad 10
 - **Cuando** se repite la misma petición con la clave K, también de forma simultánea
-- **Entonces** todas las respuestas devuelven el mismo `movementId` con cabecera `Idempotent-Replayed: true` en las repeticiones y la cantidad final es 8
+- **Entonces** todas las respuestas devuelven el mismo `movementId` con cabecera `Idempotent-Replayed: true` en las repeticiones y la cantidad final es 8. La repetición devuelve la respuesta original aunque el stock restante ya no permita la salida (p. ej. `OUT` de 10 sobre 10 repetido con stock 0): la clave se consulta antes que el estado del producto
 
 #### CA-MOV-04 · Clave reutilizada con otro contenido
 Requisitos: RF-MOV-04
 - **Dado** una clave K ya usada para `OUT` de 2
-- **Cuando** se envía K con `OUT` de 3 o sobre otro producto
-- **Entonces** recibe 422 `IDEMPOTENCY_KEY_REUSED` y el stock no cambia
+- **Cuando** se envía K con `OUT` de 3 o sobre otro producto, incluso si ya no queda stock
+- **Entonces** recibe 422 `IDEMPOTENCY_KEY_REUSED` (no 409) y el stock no cambia
 
 #### CA-MOV-05 · Clave ausente o inválida
 Requisitos: RF-MOV-04, RNF-SEG-02
@@ -328,7 +328,7 @@ Requisitos: RNF-SEG-05, RNF-OBS-01
 Requisitos: RNF-CON-01, RF-MOV-02, RF-MOV-03
 - **Dado** un producto con cantidad 10
 - **Cuando** se envían en paralelo 20 salidas de 1 con claves distintas contra DynamoDB Local o DEV
-- **Entonces** se aceptan exactamente 10, el resto recibe 409 `INSUFFICIENT_STOCK` o `CONCURRENT_UPDATE` reintentable, la cantidad final es 0 y hay 10 movimientos y 10 eventos de auditoría
+- **Entonces** se aceptan exactamente 10, el resto recibe 409 `INSUFFICIENT_STOCK` o `CONCURRENT_UPDATE` reintentable, la cantidad final es 0 y hay 10 movimientos y 10 eventos de auditoría `movement.recorded` (`entityType = movement`, `entityId` = `movementId`). El alta del producto genera aparte su evento `product.created` (`entityType = product`), que no cuenta en este filtro
 
 #### CA-REN-01 · Rendimiento DEV
 Requisitos: RNF-REN-01

@@ -20,7 +20,7 @@
   ],
   "architecture": "SPA React+TS (Vite) en S3 privado tras CloudFront con OAC; la misma distribución enruta /api/* a API Gateway HTTP API con autorizador JWT de Cognito; una Lambda Node.js 22 arm64; una tabla DynamoDB single-table bajo demanda con dos GSI, transacciones condicionales y TTL de idempotencia; Cognito con grupos admin y operator; CloudWatch y Budgets; Terraform con estado S3 cifrado y bloqueo; GitHub Actions con OIDC (plan de solo lectura, apply en entorno dev protegido). Ver architecture.md.",
   "decisions": [
-    "HTTP API en lugar de REST API: más barata y con autorizador JWT nativo; WAF futuro en CloudFront. Requiere confirmación (ver questions).",
+    "DECISIÓN PENDIENTE DP-01 · HTTP API en lugar de REST API: más barata y con autorizador JWT nativo; WAF futuro en CloudFront. Requiere confirmación del propietario antes de inv-13 (ver questions y architecture.md).",
     "Una sola Lambda con enrutador interno: menos recursos, roles y arranques en frío que una por endpoint.",
     "Una sola tabla DynamoDB: reserva de SKU con attribute_not_exists, stock con condición de versión y cantidad, idempotencia y auditoría en la misma transacción.",
     "SKU normalizado a mayúsculas e inmutable; productos sin borrado físico, solo desactivación.",
@@ -33,7 +33,7 @@
   ],
   "tasks": [
     { "task_id": "inv-01-contract-freeze", "deliverable": "Revisión y congelación de openapi.json, data-model.md y security.md en el repositorio de la aplicación (docs/ y contrato) con las respuestas a las preguntas abiertas incorporadas.", "depends_on": [] },
-    { "task_id": "inv-02-repo-bootstrap", "deliverable": "Plantilla mínima del monorepo: apps/web (Vite React TS), services/api (Node 22 ESM TS), infra/ (Terraform), lint, formato, tsconfig, scripts npm, README y .env.example sin secretos.", "depends_on": [] },
+    { "task_id": "inv-02-repo-bootstrap", "deliverable": "Plantilla mínima del monorepo desde templates/node-web/v1 con el mapeo de architecture.md §8 (src→apps/web, api→services/api, rutas /api relativas al servidor): apps/web (Vite React TS), services/api (Node 22 ESM TS), infra/ (Terraform), lint, formato, tsconfig, scripts npm, README y .env.example sin secretos.", "depends_on": [] },
     { "task_id": "inv-03-ci-base", "deliverable": "Workflow de PR en GitHub Actions: lint, typecheck, build, pruebas unitarias, DynamoDB Local para integración, escaneo de secretos, auditoría de dependencias y acciones fijadas por SHA; sin despliegue.", "depends_on": ["inv-02-repo-bootstrap"] },
     { "task_id": "inv-04-api-domain", "deliverable": "Dominio puro de la API sin AWS: validación de entrada derivada del contrato, cálculo de cantidad y estado, hash canónico de idempotencia, errores problem+json y pruebas unitarias.", "depends_on": ["inv-01-contract-freeze", "inv-02-repo-bootstrap"] },
     { "task_id": "inv-05-data-layer", "deliverable": "Capa de datos DynamoDB single-table con transacciones T1 a T4 de data-model.md (SKU único, stock no negativo, versión, idempotencia con TTL, auditoría) y pruebas de integración con DynamoDB Local, incluida concurrencia.", "depends_on": ["inv-04-api-domain"] },

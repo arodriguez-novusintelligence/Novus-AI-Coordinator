@@ -2,6 +2,8 @@
 
 Estado: propuesta para revisión (ADR del piloto). No se ha creado ningún recurso. Los importes son estimaciones sin medir.
 
+> **Decisión pendiente (DP-01): API Gateway HTTP API (v2) frente a REST API (v1).** La propuesta es HTTP API (sección 2, ajuste 1). Requiere la confirmación del propietario del proyecto antes de `inv-13-terraform-dev`. Consta en `plan.json` → `questions` y `decisions`, y mientras siga abierta `plan_project` devuelve `needs_input`. Si se mantiene REST, solo cambian el módulo de Terraform y el autorizador, no el contrato ni el modelo de datos.
+
 ## 1. Contexto
 
 MVP de inventario para una pyme: pocos usuarios concurrentes (decenas), catálogo de cientos a pocos miles de productos, escrituras esporádicas pero con exigencias de corrección (stock no negativo, idempotencia, auditoría). Entorno DEV con coste próximo a cero cuando no se usa. Arquitectura inicial propuesta en el encargo: React+TS, Node.js en Lambda, API Gateway REST, DynamoDB, Cognito, S3+CloudFront, Terraform, GitHub Actions y CloudWatch.
@@ -47,7 +49,7 @@ No se despliegan: VPC, NAT, Secrets Manager, KMS de cliente, SQS, EventBridge, S
 | Alternativa | Motivo del descarte |
 | --- | --- |
 | API Gateway REST API | Más caro (unos 3,50 USD por millón frente a 1 USD), configuración más extensa y autorizador Cognito equivalente. Sus ventajas (WAF directo, validación de peticiones, planes de uso) no son necesarias en DEV; el WAF puede asociarse a CloudFront. Se reconsidera si PROD exige WAF directo en la API o planes de uso. |
-| Una Lambda por endpoint | 14 funciones, roles y grupos de registros sin beneficio a este volumen; más arranques en frío. |
+| Una Lambda por endpoint | 15 funciones, roles y grupos de registros sin beneficio a este volumen; más arranques en frío. |
 | RDS/Aurora PostgreSQL | Consultas flexibles, pero coste mínimo mensual, VPC y gestión de conexiones. Las reglas de concurrencia se resuelven con transacciones condicionales de DynamoDB. |
 | Aurora Serverless v2 o DSQL | Coste mínimo o complejidad superiores a lo que justifica el MVP. |
 | Varias tablas DynamoDB | Más recursos y permisos; las transacciones funcionarían igual, pero la tabla única reduce Terraform e IAM. |
@@ -89,4 +91,21 @@ No incluido: coste de los modelos (Claude/Codex) y de GitHub Actions, WAF (+5 a 
 - Coste casi nulo en reposo y sin servidores que mantener.
 - Las reglas críticas dependen de transacciones condicionales: se prueban con DynamoDB Local en CI antes de cualquier despliegue.
 - Búsqueda y dashboard calculados al leer: límite de escala documentado (~10 000 productos).
-- La desviación respecto a «API Gateway REST» debe confirmarla Andrés; si se mantiene REST, solo cambian el módulo de Terraform y el autorizador, no el contrato ni el modelo de datos.
+- La desviación respecto a «API Gateway REST» es la decisión pendiente DP-01 y debe confirmarla el propietario del proyecto. Si se mantiene REST, solo cambian el módulo de Terraform y el autorizador, no el contrato ni el modelo de datos.
+
+## 8. Mapeo de la plantilla `node-web/v1` (#150) al plan
+
+`inv-02-repo-bootstrap` parte de la plantilla `templates/node-web/v1` del NAC. Antes de generar la base, el mapeo queda así:
+
+| Plantilla `node-web/v1` | Plan del piloto | Regla |
+| --- | --- | --- |
+| `src/` (React + TS) | `apps/web/` | Se mueve sin cambios de comportamiento. |
+| `api/index.mjs` (Lambda HTTP v2) | `services/api/` | Se conserva el enrutado por `event.routeKey` y se amplía con denegación por defecto (`inv-06-auth-api`). |
+| `api/openapi.json` | `docs/openapi.json` (= `pilots/inventory/openapi.json`) | Se sustituye por el contrato congelado en `inv-01`. |
+| `GET /api/health` | `GET /health` · `getHealth` | Las rutas de `openapi.json` son relativas a `servers[0].url = /api`. CloudFront reenvía `/api/*` sin reescribir, así que la clave de ruta de HTTP API es `MÉTODO /api<ruta>` (p. ej. `POST /api/movements`). |
+| `GET /api/me` | `GET /me` · `getCurrentUser` | Igual que la anterior. Devuelve `subject` y `role`. |
+| Autorizador: `token_use = access`, ámbito `app/read`, grupos `admin`/`operator` | `cognitoJwt` + `cognito:groups` | El ámbito `app/read` es el ámbito mínimo común del autorizador para toda ruta autenticada. La autorización por operación sigue siendo por rol en la Lambda (security.md), no por ámbito. |
+| `.github/workflows/verify.yml` | `inv-03-ci-base` | Se adapta al monorepo. El despliegue sigue fuera de alcance hasta un aprovisionamiento autorizado. |
+| Contrato de datos opcional con `pk`/`sk` | Tabla de data-model.md con `PK`/`SK` y GSI | Prevalece data-model.md. |
+
+Ningún archivo de la plantilla aporta rutas de inventario. Las 13 operaciones restantes de `plan.api` se añaden sobre ese enrutador en `inv-07-api-products`, `inv-08-api-movements` e `inv-09-api-stock-dashboard-audit`.
