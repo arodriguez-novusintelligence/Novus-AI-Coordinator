@@ -262,3 +262,68 @@ test("observación opcional acotada al proyecto y resultado de CI cerrado", asyn
   );
   assert.equal(ciSummary([]), "unknown");
 });
+
+test("plan local dañado libera el lease, conserva señales y espera antes de recuperarse", async (t) => {
+  const { store, connect, now, advance } = fixture(t);
+  store.db
+    .exec(`CREATE TABLE lc_projects_v1(project TEXT,state TEXT,revision INTEGER);
+ CREATE TABLE lc_plans_v1(project TEXT,revision INTEGER,hash TEXT,body TEXT);
+ INSERT INTO lc_projects_v1 VALUES('sample','pending_review',1);
+ INSERT INTO lc_plans_v1 VALUES('sample',1,'test','{}');`);
+  const r = connect();
+  r.signal("sample", "ci", "event");
+  for (const [text, delay] of [
+    ["{}", 30000],
+    ['{"tasks":[null]}', 60000],
+    ["malformed-private", 120000],
+  ]) {
+    store.run("UPDATE lc_plans_v1 SET body=?", text);
+    const result = await r.cycle();
+    assert.equal(result.status, "failed");
+    assert.equal(result.next_at, now() + delay);
+    assert.deepEqual(result.evidence, {
+      mode: "observe",
+      error: "reconciliation_failed",
+    });
+    assert.equal(r.status().expires, 0);
+    assert.equal(
+      store.get("SELECT signal_seq FROM reconcile_clock").signal_seq,
+      0,
+    );
+    assert.equal((await connect().cycle()).status, "waiting");
+    advance(delay);
+  }
+  store.run("DELETE FROM lc_plans_v1");
+  assert.equal((await r.cycle()).status, "observed");
+  assert.equal(r.status().failures, 0);
+  assert.equal(
+    store.get("SELECT signal_seq FROM reconcile_clock").signal_seq,
+    1,
+  );
+});
+test("fallo persistente al insertar evidencia no termina el vigilante ni conserva el lease", async (t) => {
+  const { store, connect, advance } = fixture(t);
+  const r = connect();
+  store.db.exec(
+    "CREATE TRIGGER broken BEFORE INSERT ON reconcile_cycles BEGIN SELECT RAISE(ABORT,'test'); END",
+  );
+  assert.equal((await r.cycle()).status, "failed");
+  assert.equal(r.status().expires, 0);
+  assert.equal((await r.cycle()).status, "waiting");
+  store.db.exec("DROP TRIGGER broken");
+  advance(30000);
+  assert.equal((await r.cycle()).status, "observed");
+});
+test("el contexto incompleto no se alinea y se acota la deduplicación", (t) => {
+  const { store, connect } = fixture(t);
+  for (const body of [{}, { tasks: [null] }, { tasks: [{ id: "a" }] }]) {
+    assert.equal(planDag("sample", policy, { body }).lifecycle.aligned, false);
+  }
+  const r = connect();
+  store.db.exec(
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096) INSERT INTO reconcile_signals(fingerprint) SELECT i FROM n",
+  );
+  assert.ok(r.signal("sample", "job", "new"));
+  assert.equal(store.get("SELECT count(*) n FROM reconcile_signals").n, 4096);
+  assert.equal(r.signal("sample", "job", "new"), false);
+});

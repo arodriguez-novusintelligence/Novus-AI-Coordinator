@@ -1,4 +1,28 @@
-import { check, classify, digest, independent, validate } from "./policy.mjs";
+import {
+  check,
+  classify,
+  digest,
+  independent,
+  identifier,
+  validate,
+} from "./policy.mjs";
+
+export function validPlanTasks(body) {
+  const tasks = body?.tasks;
+  return (
+    Array.isArray(tasks) &&
+    tasks.length > 0 &&
+    tasks.length <= 32 &&
+    tasks.every(
+      (t) =>
+        identifier(t?.id) &&
+        typeof t.deliverable === "string" &&
+        Array.isArray(t.dependencies) &&
+        t.dependencies.every(identifier),
+    ) &&
+    new Set(tasks.map((t) => t.id)).size === tasks.length
+  );
+}
 
 // La política privada es la única fuente de asignación. Un plan de negocio
 // puede añadir contexto, pero nunca habilita ni introduce trabajo en la cola.
@@ -16,7 +40,7 @@ export function planDag(project, policy, context = null) {
   }
   const draft = context?.body;
   const aligned =
-    draft &&
+    validPlanTasks(draft) &&
     draft.tasks.length === levels.flat().length &&
     draft.tasks.every(
       ({ id, dependencies }) =>

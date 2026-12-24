@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { check, digest, identifier, positive, validate } from "./policy.mjs";
 import { openStore } from "./store.mjs";
-import { planDag, recommend } from "./dag.mjs";
+import { planDag, recommend, validPlanTasks } from "./dag.mjs";
 
 const schema = `
 CREATE TABLE IF NOT EXISTS reconcile_clock(
@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS reconcile_clock(
 INSERT OR IGNORE INTO reconcile_clock(id) VALUES(1);
 CREATE TABLE IF NOT EXISTS reconcile_signals(
  seq INTEGER PRIMARY KEY, fingerprint TEXT UNIQUE NOT NULL);
+CREATE TRIGGER IF NOT EXISTS reconcile_trim_signals AFTER INSERT ON reconcile_signals
+ BEGIN DELETE FROM reconcile_signals WHERE seq<=NEW.seq-4096; END;
 CREATE TABLE IF NOT EXISTS reconcile_cycles(
  seq INTEGER PRIMARY KEY, at INTEGER, evidence TEXT NOT NULL);
 `;
@@ -65,11 +67,9 @@ function inspect(s, projects, observations, now, concurrency) {
         "SELECT l.state,r.revision,r.hash,r.body FROM lc_projects_v1 l JOIN lc_plans_v1 r USING(project,revision) WHERE project=?",
         project,
       );
-    const plan = planDag(
-      project,
-      p,
-      row ? { ...row, body: JSON.parse(row.body) } : null,
-    );
+    const body = row && JSON.parse(row.body);
+    if (row) check(validPlanTasks(body));
+    const plan = planDag(project, p, row ? { ...row, body } : null);
     const used = s.get(
       "SELECT count(*) calls,coalesce(sum(reserved_tokens),0) tokens,coalesce(sum(reserved_cost),0) cost FROM calls WHERE project=? AND (started>=? OR settled=0)",
       project,
@@ -231,8 +231,29 @@ export class Reconciler {
     }, false);
   }
   async cycle() {
-    const s = this.#s,
-      lease = randomUUID();
+    const lease = randomUUID();
+    try {
+      return await this.#run(lease);
+    } catch {
+      // Si falla incluso el registro del ciclo, ceder solo nuestro lease.
+      try {
+        const now = this.#now(),
+          next_at = now + Math.min(this.#interval, 30000);
+        const result = this.#s.run(
+          "UPDATE reconcile_clock SET lease=NULL,expires=0,last_at=?,next_at=?,failures=failures+1 WHERE id=1 AND lease=?",
+          now,
+          next_at,
+          lease,
+        );
+        if (result.changes) return { status: "failed", next_at };
+      } catch {
+        /* Si SQLite no admite escrituras, el lease caduca solo. */
+      }
+      return { status: "failed" };
+    }
+  }
+  async #run(lease) {
+    const s = this.#s;
     // Evitar tomar el cerrojo de escritura si todavía no toca. Se vuelve
     // a comprobar dentro de BEGIN IMMEDIATE para evitar carreras.
     const pending = () => {
@@ -260,19 +281,21 @@ export class Reconciler {
       return m;
     });
     if (typeof claim === "string") return { status: claim };
-    const finish = (observations) =>
+    const finish = (observations, minimal = false) =>
       s.tx(() => {
         const now = this.#now(),
           c = clock(s);
         if (c.lease !== lease || c.expires <= now)
           return { status: "lease_lost" };
         const failures = observations ? 0 : c.failures + 1;
-        const evidence = observations
-          ? inspect(s, this.#projects, observations, now, this.#capacity)
-          : {
-              ...inspect(s, this.#projects, new Map(), now, this.#capacity),
-              error: "reconciliation_failed",
-            };
+        const evidence = minimal
+          ? { mode: "observe", error: "reconciliation_failed" }
+          : observations
+            ? inspect(s, this.#projects, observations, now, this.#capacity)
+            : {
+                ...inspect(s, this.#projects, new Map(), now, this.#capacity),
+                error: "reconciliation_failed",
+              };
         const delay = failures
           ? Math.min(this.#interval, 30000 * 2 ** Math.min(10, failures - 1))
           : this.#interval;
@@ -298,9 +321,10 @@ export class Reconciler {
           evidence,
         };
       });
+    let observations = null;
     try {
       const signal = AbortSignal.timeout(45000);
-      const observations = await Promise.race([
+      observations = await Promise.race([
         this.#observe(Object.keys(this.#projects), signal),
         new Promise((_, reject) =>
           signal.addEventListener("abort", () => reject(signal.reason), {
@@ -309,9 +333,14 @@ export class Reconciler {
         ),
       ]);
       check(observations instanceof Map);
+    } catch {
+      observations = null;
+    }
+    try {
       return finish(observations);
     } catch {
-      return finish(null);
+      // No repetir la lectura que falló al analizar un plan persistido.
+      return finish(null, true);
     }
   }
 }
