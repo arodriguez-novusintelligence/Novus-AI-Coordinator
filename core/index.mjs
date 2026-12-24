@@ -260,18 +260,35 @@ export class Coordinator {
       this.#controllers.get(result.job_id)?.abort();
     return result;
   }
-  #claim(scope) {
+  recoverExpired(project) {
+    check(Object.hasOwn(this.#projects, project));
+    this.#store.tx(() => this.#recover(this.#now(), project));
+  }
+  #recover(now, project = null) {
+    const s = this.#store;
+    for (const j of s.all(
+      "SELECT * FROM jobs WHERE status IN ('claimed','running','cancelling') AND expires<=? AND (? IS NULL OR project=?)",
+      now,
+      project,
+      project,
+    )) {
+      if (j.status === "claimed")
+        this.#change(j.job_id, "queued", "lease_recovered");
+      else this.#change(j.job_id, "blocked", "outcome_unknown");
+    }
+  }
+  #usage(project, now, p) {
+    return this.#store.get(
+      "SELECT COUNT(*) n,coalesce(sum(reserved_tokens),0) tokens,coalesce(sum(reserved_cost),0) cost FROM calls WHERE project=? AND (started>=? OR settled=0)",
+      project,
+      now - p.windowMs,
+    );
+  }
+  #claim(scope, waitForBudget) {
     const s = this.#store;
     return s.tx(() => {
       const now = this.#now();
-      for (const j of s.all(
-        "SELECT * FROM jobs WHERE status IN ('claimed','running','cancelling') AND expires<=?",
-        now,
-      )) {
-        if (j.status === "claimed")
-          this.#change(j.job_id, "queued", "lease_recovered");
-        else this.#change(j.job_id, "blocked", "outcome_unknown");
-      }
+      this.#recover(now);
       const busy = s.all(
         "SELECT * FROM jobs WHERE status IN ('claimed','running','cancelling') OR reason='outcome_unknown'",
       );
@@ -322,6 +339,9 @@ export class Coordinator {
           })
         )
           continue;
+        // El relay puede esperar a la siguiente ventana sin consumir la aprobación.
+        if (waitForBudget && this.#usage(j.project, now, p).n >= p.maxCalls)
+          continue;
         const lease = randomUUID();
         s.run(
           "UPDATE jobs SET status='claimed',lease=?,expires=? WHERE job_id=?",
@@ -345,11 +365,7 @@ export class Coordinator {
         current.expires <= now
       )
         return false;
-      const used = s.get(
-        "SELECT COUNT(*) n,coalesce(sum(reserved_tokens),0) tokens,coalesce(sum(reserved_cost),0) cost FROM calls WHERE project=? AND (started>=? OR settled=0)",
-        j.project,
-        now - p.windowMs,
-      );
+      const used = this.#usage(j.project, now, p);
       let reason;
       if (
         used.n >= p.maxCalls ||
@@ -524,7 +540,7 @@ export class Coordinator {
       return view(this.#job(j.job_id));
     });
   }
-  async tick(scope) {
+  async tick(scope, { waitForBudget = false } = {}) {
     if (scope !== undefined)
       check(
         identifier(scope) && Object.hasOwn(this.#projects, scope),
@@ -532,7 +548,7 @@ export class Coordinator {
       );
     const running = [];
     for (let i = 0; i < this.#capacity; i++) {
-      const claim = this.#claim(scope);
+      const claim = this.#claim(scope, waitForBudget);
       if (!claim) break;
       running.push(this.#execute(claim));
     }

@@ -10,6 +10,7 @@ import { authorized, budget } from "../core/relay.mjs";
 import { loadConfig } from "../server/config.mjs";
 import { createAuthenticator } from "../server/auth.mjs";
 import { buildWorkers } from "../core/workers.mjs";
+import { cloudStatus } from "../core/cloud-status.mjs";
 
 const cfg = loadConfig(process.env.NAC_CONFIG);
 const primary = process.env.NAC_PROJECT;
@@ -191,6 +192,10 @@ const server = createServer(async (req, res) => {
     }
     const data = JSON.parse(raw);
     if (probe) return send(200, probeReply(probe, req.headers.authorization, data));
+    if (["inspect", "heartbeat", "standby"].includes(data.op))
+      return send(200, cloudStatus({
+        ...workers.get(project), data, project, db, policy: p,
+      }));
     if (data.op === "poll") {
       const offer = relay.poll(core, data.github);
       return send(200, {

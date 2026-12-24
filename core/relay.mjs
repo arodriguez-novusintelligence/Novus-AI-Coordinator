@@ -63,6 +63,12 @@ export class Relay {
       );
     });
   }
+  // Una consulta de actividad nunca concede ni prolonga la reserva.
+  active(ticket, job_id) {
+    const c = this.#current;
+    return !!c && !c.pending && c.offer.job_id === job_id &&
+      c.offer.ticket === ticket && Date.now() < c.offer.deadline;
+  }
   poll(core, snapshot) {
     this.last = Date.now();
     if (snapshot !== undefined) {
@@ -101,7 +107,7 @@ export class Relay {
     }
     if (this.#busy || this.#current) return null;
     this.#busy = true;
-    const batch = core.tick(this.#project);
+    const batch = core.tick(this.#project, { waitForBudget: true });
     batch
       .catch(() => {})
       .finally(() => {

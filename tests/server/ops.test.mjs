@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, randomBytes, generateKeyPairSync } from "node:crypto";
 import { newToken } from "../../server/auth.mjs";
 
 test("HTTP local aislado: un antiguo token humano no da control y el tráfico anónimo no consume cuota", async (t) => {
@@ -59,10 +59,11 @@ test("HTTP local aislado: un antiguo token humano no da control y el tráfico an
     }),
     { mode: 0o600 },
   );
+  const worker = randomBytes(32).toString("base64url");
   const overrides = {
     NAC_CONFIG: config,
     NAC_PROJECT: "demo",
-    NAC_WORKER_HASH: newToken().sha256,
+    NAC_WORKER_HASH: createHash("sha256").update(worker).digest("hex"),
     NAC_CONTROL_ENABLED: "1",
     NAC_TOUCH_ACTOR: "operator",
     NAC_TOUCH_BINDINGS: "{}",
@@ -87,7 +88,7 @@ test("HTTP local aislado: un antiguo token humano no da control y el tráfico an
   });
   await import("../../bin/nac-ops.mjs");
   if (!server.listening) await once(server, "listening");
-  const post = (path, token, project) =>
+  const post = (path, token, project, payload = {}) =>
     new Promise((resolve, reject) => {
       const headers = { host };
       if (project) headers["x-nac-project"] = project;
@@ -106,7 +107,7 @@ test("HTTP local aislado: un antiguo token humano no da control y el tráfico an
         },
       );
       req.on("error", reject);
-      req.end("{}");
+      req.end(JSON.stringify(payload));
     });
   assert.equal(await post("/ops/control", legacy.token), 403);
   assert.equal(await post("/ops/control"), 403);
@@ -115,4 +116,13 @@ test("HTTP local aislado: un antiguo token humano no da control y el tráfico an
   assert.equal(await post("/ops/status", reader.token, "web"), 401);
   assert.equal(await post("/ops/control", legacy.token, "web"), 404);
   assert.equal(await post("/ops/worker", reader.token, "web"), 401);
+  const inspect = { op: "inspect", catalog: createHash("sha256").update("{}").digest("hex") };
+  assert.equal(await post("/ops/worker", worker, "demo", inspect), 200);
+  assert.equal(await post("/ops/worker", worker, "demo", {
+    op: "heartbeat", ticket: "absent", job_id: "absent",
+  }), 200);
+  assert.equal(await post("/ops/worker", worker, "web", inspect), 401);
+  assert.equal(await post("/ops/worker", reader.token, "demo", inspect), 401);
+  assert.equal(await post("/ops/worker", worker, "demo", { ...inspect, op: "standby" }), 200);
+  assert.equal(await post("/ops/worker", worker, "demo", { ...inspect, op: "standby", catalog: "x" }), 400);
 });
