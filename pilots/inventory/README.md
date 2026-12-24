@@ -16,7 +16,7 @@ Verificación: `npm run test:inventory` (sin red ni AWS).
 
 ## Uso previsto desde ChatGPT
 
-1. Andrés pide en ChatGPT «crear NOVUS Inventory» y ChatGPT invoca `create_project` con `dry_run: true` y después sin él (reserva lógica, no crea el repositorio).
+1. Andrés pide en ChatGPT «crear NOVUS Inventory» y ChatGPT invoca `create_project` con `dry_run: true` y después con `dry_run: false` (reserva lógica, no crea el repositorio).
 2. ChatGPT invoca `plan_project` con `base_plan_version: null` y el contenido de `plan.json` como `plan`. Mientras existan `questions`, el núcleo devuelve `needs_input`.
 3. Andrés responde las preguntas; ChatGPT envía una nueva versión del plan sin las preguntas ya resueltas y, si procede, `profile` con `stack`, `region`, `account_ref` y `budget_usd_micros`. El estado pasa a `pending_review`.
 4. Tras la revisión humana, las tareas se crean con `create_task` usando `title`, `kind` y `risk` de `plan.meta.json`, y se envían con `submit_job` al agente sugerido. IaC y entrega (`inv-13`, `inv-14`) tienen riesgo `elevated` y exigen aprobación verificable.
