@@ -392,7 +392,11 @@ test("el latido exige que el aprobador siga admitido por el método habilitado",
       touch: false,
     };
     assert.equal(cloudStatus(input).active, false);
-    input.webauthn = { credentials: { fixture: { actor: "owner" } } };
+    input.webauthn = {
+      credentials: new Map([["fixture", { approver: "other" }]]),
+    };
+    assert.equal(cloudStatus(input).active, false);
+    input.webauthn.credentials.set("fixture", { approver: "owner" });
     assert.equal(cloudStatus(input).active, true);
     input.policy.approvers = [];
     assert.equal(cloudStatus(input).active, false);

@@ -53,9 +53,10 @@ export function cloudStatus({
     row.expires > Date.now() &&
     policy.approvers.includes(row.approval) &&
     ((touch && row.approval === actorId) ||
-      Object.values(webauthn?.credentials ?? {}).some(
-        (c) => c.actor === row.approval,
-      )) &&
+      (webauthn?.credentials instanceof Map &&
+        [...webauthn.credentials.values()].some(
+          (c) => c.approver === row.approval,
+        ))) &&
     Object.hasOwn(policy.tasks, row.task_id) &&
     row.policy === digest(policy.tasks[row.task_id]);
   if (active) relay.last = Date.now();
