@@ -1,5 +1,7 @@
 # Operación ligera en DEV
 
+[Actualización cerrada de Lightsail DEV y reversión](runbook-dev.md) para #155, #156 y #158.
+
 El servidor MCP y bin/nac-ops.mjs comparten NAC_CONFIG y la cola SQLite en el mismo host. El segundo solo escucha en loopback, puerto 8788. Necesita NAC_PROJECT y NAC_WORKER_HASH (SHA-256 hexadecimal de un token aleatorio de 32 bytes en base64url). El proxy HTTPS publica únicamente POST /ops/worker y /ops/status para este proceso. Limitar los cuerpos a 20 KB. Configurar el panel estático con client.json generado fuera del repositorio (client público y domain HTTPS del proveedor), OAuth con código, PKCE y redirección exacta a la raíz. El panel requiere permisos de lectura, se actualiza cada 30 segundos y mantiene el token en memoria.
 
 El proceso privado bin/nac-mac.mjs realiza conexiones salientes. NAC_MAC apunta al JSON privado del operador con url del worker, token, project, repo, ruta bridge y bindings por tarea. Cada binding contiene la tarea exacta, el directorio aislado, la rama y revisión, el motor, prompt local y texto esperado. Usar permisos 700 en directorios, 600 en archivos y mantener los secretos fuera del repositorio. Solo revisiones elevadas sin reintentos. Un proceso por equipo y un ejecutor por defecto. El marcador local solo sirve para bloquear el inicio o solicitar interrupción. Ningún archivo de permisos del Mac constituye una aprobación.

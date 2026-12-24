@@ -1,0 +1,31 @@
+{
+  "url": "https://nac.example.invalid/ops/worker",
+  "token": "<token-base64url>",
+  "project": "ejemplo",
+  "enabled": false,
+  "allowChanges": false,
+  "stateDir": "/var/lib/nac-cloud",
+  "bindings": {
+    "revision": {
+      "task": {
+        "kind": "review",
+        "risk": "elevated",
+        "engine": "codex",
+        "revision": "0000000000000000000000000000000000000000",
+        "timeoutMs": 300000,
+        "retries": 0,
+        "paths": ["docs"],
+        "workspace": "aislado",
+        "dependencies": []
+      },
+      "engine": "codex",
+      "revision": "0000000000000000000000000000000000000000",
+      "model": "gpt-example-codex",
+      "prompt": "<plantilla-revisada>",
+      "expected": "<resultado-esperado>",
+      "maxOutput": 256,
+      "expires": 0,
+      "allowWrite": false
+    }
+  }
+}
