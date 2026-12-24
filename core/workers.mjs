@@ -2,9 +2,13 @@ import { Coordinator } from "./index.mjs";
 import { Relay } from "./relay.mjs";
 import { check, identifier, object } from "./policy.mjs";
 import { inspectPilotPR, validatePilot } from "./pilot-pr.mjs";
+import { approvalMethods } from "./presence.mjs";
 
 // El registro en MCP no implica disponer de un ejecutor.
-export function buildWorkers(cfg, env) {
+// resolveApprovals(projects) → Map proyecto → { credentials: Map(id → { approver }) , ... }: lo
+// aporta el servidor (server/webauthn-control.mjs buildApprovals); el núcleo no depende de server/.
+// Sin resolvedor no hay WebAuthn (deny-by-default).
+export function buildWorkers(cfg, env, resolveApprovals = () => new Map()) {
   const primary = env.NAC_PROJECT;
   const extra = JSON.parse(env.NAC_EXTRA_WORKERS ?? "{}");
   check(
@@ -26,6 +30,14 @@ export function buildWorkers(cfg, env) {
   ];
   const workers = new Map(),
     hashes = new Set();
+  // WebAuthn se resuelve antes de validar allowChanges: un proyecto solo-WebAuthn no exige Touch ID.
+  // Deny-by-default: sin control activo, sin método seleccionado o sin credencial válida de un
+  // aprobador humano del proyecto, el proyecto no queda en el mapa.
+  const methods = approvalMethods(env.NAC_APPROVAL_METHODS);
+  const approvals = resolveApprovals(
+    profiles.map(([project]) => project).filter((project) => Object.hasOwn(cfg.projects, project)),
+  );
+  check(approvals instanceof Map);
   for (const [project, p] of Object.entries(cfg.projects)) {
     if (!Object.values(p.tasks).some((t) => t.kind === "change")) continue;
     const writers = cfg.clients.filter((c) =>
@@ -58,12 +70,27 @@ export function buildWorkers(cfg, env) {
         object(bindings),
     );
     hashes.add(hash);
-    const enabled =
+    const touch =
       env.NAC_CONTROL_ENABLED === "1" &&
+      methods.includes("touch") &&
+      typeof pin === "string" &&
       !!pin &&
+      typeof actorId === "string" &&
       !!actorId &&
       p.approvers.includes(actorId) &&
       !cfg.clients.some((c) => c.id === actorId);
+    const webauthn = approvals.get(project);
+    check(
+      webauthn === undefined ||
+        (webauthn.credentials instanceof Map &&
+          webauthn.credentials.size > 0 &&
+          [...webauthn.credentials.values()].every(
+            (c) => p.approvers.includes(c?.approver) && !cfg.clients.some((x) => x.id === c.approver),
+          )),
+    );
+    // Habilitación efectiva: Touch ID o WebAuthn con garantías equivalentes (NAC-v1, un solo uso,
+    // contador persistente y aprobador fijado en policy.approvers).
+    const enabled = touch || !!webauthn;
     const changes = enabled && profile.allowChanges === true;
     for (const [id, t] of Object.entries(p.tasks)) {
       check(t.risk === "elevated" && t.retries === 0);
@@ -84,6 +111,8 @@ export function buildWorkers(cfg, env) {
       pin,
       actorId,
       enabled,
+      touch,
+      webauthn,
       relay: new Relay(project, changes),
     });
   }

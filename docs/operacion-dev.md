@@ -8,6 +8,8 @@ El proceso privado bin/nac-mac.mjs realiza conexiones salientes. NAC_MAC apunta 
 
 Mantener /ops/control fuera de Caddy hasta revisión humana. Sin activación explícita, incluso el proceso interno responde 404. No desplegar la configuración antigua de aprobación. Antes de migrar, invalidar los antiguos tokens humanos en el servidor, retirar operator.json y trasladar únicamente el token de envío a submitter.json. Mantener el panel y el cliente de envío sin permisos humanos.
 
+Alternativa multiplataforma sin Touch ID: [aprobación WebAuthn/FIDO2](aprobacion-webauthn.md) (`NAC_APPROVAL_METHODS`). Las mismas condiciones de activación aplican: control cerrado hasta enrolamiento, ensayo físico y revisión humana.
+
 ### Requisitos pendientes antes de activar Touch ID
 
 **Mantener `NAC_CONTROL_ENABLED` desactivado y `/ops/control` fuera de Caddy.** El PR #140 documenta estas condiciones. Fusionar el PR no autoriza la activación.

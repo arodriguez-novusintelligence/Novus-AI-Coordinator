@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Novus · Enrolamiento de passkey</title>
+  <style>/*STYLE*/</style>
+  <main>
+    <header><strong>Novus AI Coordinator</strong><span>Enrolamiento administrativo</span></header>
+    <h1>Crear la passkey de aprobación</h1>
+    <p class="note">
+      Esta página no envía nada al servidor. Pega las opciones generadas por
+      <code>node bin/nac-webauthn.mjs options</code> en el equipo del administrador, crea la passkey y
+      copia el resultado de vuelta al comando <code>verify</code>. La clave solo se activa cuando una
+      persona la instala en la configuración privada.
+    </p>
+    <label for="options">Opciones de registro (JSON)</label>
+    <textarea id="options" spellcheck="false"></textarea>
+    <button id="create" type="button">Crear passkey</button>
+    <p id="message" role="status"></p>
+    <label for="result">Resultado para <code>verify</code></label>
+    <textarea id="result" readonly spellcheck="false"></textarea>
+  </main>
+  <script>/*SCRIPT*/</script>
+</html>

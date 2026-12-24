@@ -50,12 +50,12 @@ export const BOUND_FIELDS = Object.freeze(["project", "operation", "job_id", "ta
 
 const fail = (reason) => Object.freeze({ ok: false, reason });
 const sha256 = (b) => createHash("sha256").update(b).digest();
-const decode = (v, max) => {
+export const decode = (v, max) => {
   if (typeof v !== "string" || v.length === 0 || v.length > max || !B64URL.test(v)) return null;
   return Buffer.from(v, "base64url");
 };
 
-function importKey(credential) {
+export function importKey(credential) {
   const key = createPublicKey({ key: Buffer.from(credential.publicKey, "base64"), format: "der", type: "spki" });
   if (credential.alg === ALGORITHMS.ES256) {
     if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails.namedCurve !== "prime256v1") throw new TypeError("clave ES256 no P-256");
@@ -63,6 +63,45 @@ function importKey(credential) {
     if (key.asymmetricKeyType !== "ed25519") throw new TypeError("clave EdDSA no Ed25519");
   } else throw new TypeError("algoritmo no admitido");
   return key;
+}
+
+// Comprobaciones comunes de clientDataJSON (sin el reto, que cada llamador liga a su intención).
+// Devuelve { cd } o { reason }.
+export function readClientData(clientDataRaw, origins) {
+  let cd;
+  try {
+    cd = JSON.parse(clientDataRaw.toString("utf8"));
+  } catch {
+    return { reason: "INVALID_INPUT" };
+  }
+  if (!cd || typeof cd !== "object" || typeof cd.challenge !== "string") return { reason: "INVALID_INPUT" };
+  if (cd.type !== "webauthn.get") return { reason: "WRONG_TYPE" };
+  if (typeof cd.origin !== "string" || !origins.includes(cd.origin)) return { reason: "ORIGIN_NOT_ALLOWED" };
+  if (cd.crossOrigin === true || cd.topOrigin !== undefined) return { reason: "CROSS_ORIGIN" };
+  return { cd };
+}
+
+// Comprobaciones comunes de authenticatorData y firma: rpId, UP, UV, firma y contador.
+// signCount es el último contador conocido de la credencial. Devuelve { count } o { reason }.
+export function checkSignature({ authData, clientDataRaw, signature, key, signCount, rpIdHash }) {
+  if (!authData.subarray(0, 32).equals(rpIdHash)) return { reason: "RP_MISMATCH" };
+  const flags = authData[32];
+  if (!(flags & FLAG_UP)) return { reason: "USER_NOT_PRESENT" };
+  if (!(flags & FLAG_UV)) return { reason: "USER_NOT_VERIFIED" };
+  const signed = Buffer.concat([authData, sha256(clientDataRaw)]);
+  let valid = false;
+  try {
+    valid = key.asymmetricKeyType === "ed25519"
+      ? verify(null, signed, key, signature)
+      : verify("sha256", signed, { key, dsaEncoding: "der" }, signature);
+  } catch {
+    valid = false;
+  }
+  if (!valid) return { reason: "BAD_SIGNATURE" };
+  // Contador: si el autenticador lo usa, debe crecer (detección de clonado).
+  const count = authData.readUInt32BE(33);
+  if ((count !== 0 || signCount !== 0) && count <= signCount) return { reason: "COUNTER_REGRESSION" };
+  return { count };
 }
 
 /**
@@ -160,16 +199,9 @@ export function createApprovalVerifier({ rpId, origins, credentials, approvers, 
       if (typeof expected.revision !== "string" || !SHA40.test(expected.revision)) return fail("INVALID_INPUT");
       if (typeof expected.requester !== "string" || !expected.requester) return fail("INVALID_INPUT");
 
-      let cd;
-      try {
-        cd = JSON.parse(clientDataRaw.toString("utf8"));
-      } catch {
-        return fail("INVALID_INPUT");
-      }
-      if (!cd || typeof cd !== "object" || typeof cd.challenge !== "string") return fail("INVALID_INPUT");
-      if (cd.type !== "webauthn.get") return fail("WRONG_TYPE");
-      if (typeof cd.origin !== "string" || !origins.includes(cd.origin)) return fail("ORIGIN_NOT_ALLOWED");
-      if (cd.crossOrigin === true || cd.topOrigin !== undefined) return fail("CROSS_ORIGIN");
+      const read = readClientData(clientDataRaw, origins);
+      if (read.reason) return fail(read.reason);
+      const { cd } = read;
 
       // Un solo intento por reto: se consume antes de comprobar la firma.
       const intent = pending.get(cd.challenge);
@@ -185,25 +217,9 @@ export function createApprovalVerifier({ rpId, origins, credentials, approvers, 
       if (!cred) return fail("UNKNOWN_CREDENTIAL");
       if (assertion.userHandle !== undefined && assertion.userHandle !== null && cred.userHandle !== undefined && assertion.userHandle !== cred.userHandle)
         return fail("USER_HANDLE_MISMATCH");
-      if (!authData.subarray(0, 32).equals(rpIdHash)) return fail("RP_MISMATCH");
-      const flags = authData[32];
-      if (!(flags & FLAG_UP)) return fail("USER_NOT_PRESENT");
-      if (!(flags & FLAG_UV)) return fail("USER_NOT_VERIFIED");
-
-      const signed = Buffer.concat([authData, sha256(clientDataRaw)]);
-      let valid = false;
-      try {
-        valid = cred.key.asymmetricKeyType === "ed25519"
-          ? verify(null, signed, cred.key, signature)
-          : verify("sha256", signed, { key: cred.key, dsaEncoding: "der" }, signature);
-      } catch {
-        valid = false;
-      }
-      if (!valid) return fail("BAD_SIGNATURE");
-
-      // Contador: si el autenticador lo usa, debe crecer (detección de clonado).
-      const count = authData.readUInt32BE(33);
-      if ((count !== 0 || cred.signCount !== 0) && count <= cred.signCount) return fail("COUNTER_REGRESSION");
+      const checked = checkSignature({ authData, clientDataRaw, signature, key: cred.key, signCount: cred.signCount, rpIdHash });
+      if (checked.reason) return fail(checked.reason);
+      const count = checked.count;
 
       const denied = approverDecision(approvers, cred.approver, intent);
       if (denied) return fail(denied);
