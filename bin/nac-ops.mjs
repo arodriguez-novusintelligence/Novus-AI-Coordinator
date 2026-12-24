@@ -1,6 +1,6 @@
 import { buildProbes, probeReply } from "../core/probe.mjs";
 import { control, describe, limiter } from "../core/presence.mjs";
-import { challengeFor, webauthnControl } from "../server/webauthn-control.mjs";
+import { buildApprovals, challengeFor, webauthnControl } from "../server/webauthn-control.mjs";
 import { approvalPage } from "../server/approval-page.mjs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -13,7 +13,7 @@ import { buildWorkers } from "../core/workers.mjs";
 
 const cfg = loadConfig(process.env.NAC_CONFIG);
 const primary = process.env.NAC_PROJECT;
-const workers = buildWorkers(cfg, process.env);
+const workers = buildWorkers(cfg, process.env, (projects) => buildApprovals(cfg, projects, process.env));
 const probes = buildProbes(cfg, workers, process.env);
 const db = new DatabaseSync(cfg.dbPath, { readOnly: true });
 const authenticate = createAuthenticator(cfg);
@@ -21,7 +21,7 @@ const host = new URL(cfg.http.publicUrl).host;
 const allowStatus = limiter();
 const allowControl = limiter(60);
 // Selección del método de aprobación: touch (por defecto), webauthn o ambos.
-// buildWorkers ya resolvió WebAuthn por proyecto (worker.webauthn) antes de validar allowChanges.
+// buildWorkers resolvió WebAuthn por proyecto (worker.webauthn, vía buildApprovals) antes de validar allowChanges.
 const approvals = new Map(
   [...workers].filter(([, w]) => w.webauthn).map(([project, w]) => [project, w.webauthn]),
 );

@@ -13,7 +13,9 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, openSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { control, message } from "../core/presence.mjs";
+import { approvalMethods, control, message } from "../core/presence.mjs";
+
+export { approvalMethods };
 import { check, CoordinatorError, identifier, object } from "../core/policy.mjs";
 import { checkSignature, decode, importKey, readClientData } from "./webauthn.mjs";
 
@@ -211,14 +213,6 @@ export function loadWebauthn(path) {
 // Perfiles WebAuthn por proyecto para bin/nac-ops.mjs. Solo con NAC_CONTROL_ENABLED=1 y el método
 // webauthn seleccionado en NAC_APPROVAL_METHODS. Se descartan las credenciales cuyo aprobador no
 // figura en policy.approvers o es un cliente MCP (agente o perfil con token).
-export function approvalMethods(value = "touch") {
-  const methods = String(value).split(",");
-  check(
-    new Set(methods).size === methods.length &&
-      methods.every((m) => ["touch", "webauthn"].includes(m)),
-  );
-  return methods;
-}
 // projects: nombres de proyecto con perfil de worker (se resuelve antes de construir los workers).
 export function buildApprovals(cfg, projects, env) {
   const out = new Map();

@@ -165,3 +165,13 @@ export function limiter(max = 60) {
     return ++bucket.count <= max;
   };
 }
+
+// Método de aprobación: touch (por defecto), webauthn o ambos. Sin dependencias de server/.
+export function approvalMethods(value = "touch") {
+  const methods = String(value).split(",");
+  check(
+    new Set(methods).size === methods.length &&
+      methods.every((m) => ["touch", "webauthn"].includes(m)),
+  );
+  return methods;
+}

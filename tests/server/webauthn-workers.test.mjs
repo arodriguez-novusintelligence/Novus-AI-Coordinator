@@ -5,8 +5,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { buildWorkers } from "../../core/workers.mjs";
-import { loadWebauthn } from "../../server/webauthn-control.mjs";
+import { buildWorkers as build } from "../../core/workers.mjs";
+import { buildApprovals, loadWebauthn } from "../../server/webauthn-control.mjs";
+
+// Igual que bin/nac-ops.mjs: el servidor resuelve WebAuthn y se lo pasa al núcleo.
+const buildWorkers = (cfg, env) => build(cfg, env, (projects) => buildApprovals(cfg, projects, env));
 import { authenticator, RP } from "./authenticator.mjs";
 
 const task = {
